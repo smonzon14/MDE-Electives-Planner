@@ -1,9 +1,16 @@
-"""Give the MIT cross-registration listings real meeting times.
+"""MIT cross-registration listings and their meeting times.
 
 my.harvard lists ~2,000 MIT courses under `school=NONH` (subject `MIT`) and
 publishes a meeting time for **none** of them. This pass fills those times in
 from MIT's own Registrar: the *Subject Listing & Schedule* at
 https://student.mit.edu/catalog/index.cgi.
+
+my.harvard also posts a term's MIT listings late -- for Spring 2027 it had
+none in late November, while MIT's schedule was out and its pre-registration
+opened Dec 1. For a term with NO Harvard MIT listings, this pass instead lists
+every subject MIT offers that term as a PROVISIONAL row (key `mit:...`, linking
+to MIT's listing; see publish_provisional). Once my.harvard lists any MIT
+course for the term, the provisional rows are dropped and Harvard's are timed.
 
 Why the Registrar and not Hydrant: this used to read Hydrant's `latest.json`
 (the student-run planner's one-file export). That had two structural problems.
@@ -16,8 +23,7 @@ and keeps the previous fall and spring under `archive/`, so both terms this
 site offers are covered.
 
 Cost: ~94 department pages per term instead of one JSON request, at the same
-polite delay as every other pass -- about a minute and a half. A term the
-Harvard catalog has no MIT listings for is skipped before anything is fetched.
+polite delay as every other pass -- about a minute and a half.
 
 Schedule notation (MIT's own; verified against Hydrant's times for every Fall
 2026 listing both sources timed):
@@ -44,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import html as htmllib
+import json
 import re
 import ssl
 import sys
@@ -58,7 +65,7 @@ from config import (
     DAY_NAMES, DEFAULT_TERM, MAX_RETRIES, REQUEST_DELAY_SEC, REQUEST_TIMEOUT_SEC,
     USER_AGENT,
 )
-from ingest.db import connect, record_run
+from ingest.db import connect, now_iso, record_run
 from ingest.parse import minutes_to_label
 
 CATALOG_URL = "https://student.mit.edu/catalog/"
@@ -157,7 +164,8 @@ def term_bounds(term: str, ics: str) -> tuple[str | None, str | None]:
 # ---------------------------------------------------------------------------
 
 def department_pages(base: str, index_html: str, delay: float = REQUEST_DELAY_SEC):
-    """Yield every department page: m1a.html, then m1b.html, m1c.html ... as linked."""
+    """Yield (file name, HTML) for every department page: m1a.html, then
+    m1b.html, m1c.html ... as linked."""
     todo = sorted(set(re.findall(r'href="(m[^"/]+a\.html)"', index_html)))
     seen: set[str] = set()
     while todo:
@@ -166,31 +174,67 @@ def department_pages(base: str, index_html: str, delay: float = REQUEST_DELAY_SE
             continue
         seen.add(name)
         page = fetch(base + name)
-        yield page
+        yield name, page
         stem = re.escape(name[:-len("a.html")])
         todo.extend(n for n in re.findall(rf'href="({stem}[a-z]\.html)"', page) if n not in seen)
         time.sleep(delay)
+
+
+SUBJECT_NUMBER_RE = re.compile(r"[0-9A-Z]+\.[0-9A-Z]+")
 
 
 def split_subjects(page: str) -> dict[str, str]:
     """{subject number: its HTML block} for one department page.
 
     Each subject opens with `<a name="6.1010">` and closes with `<!--end-->`.
-    A joint subject is listed under one number with "(Same subject as ...)",
-    so its other numbers are indexed to the same block -- my.harvard sometimes
-    lists it under the other one.
+    Anchors that are not subject numbers (section headers like "PIP") are
+    dropped.
     """
     out: dict[str, str] = {}
     for chunk in re.split(r'<a name="', page)[1:]:
         number = chunk[:chunk.find('"')]
-        block = chunk[:chunk.find("<!--end-->")]
-        out.setdefault(number, block)
-        same = re.search(r"\(Same subject as (.*?)\)", block, re.S)
-        if same:
-            # From the link target: the link text carries a "[J]" suffix.
-            for alias in re.findall(r'#([^"]+)"', same.group(1)):
-                out.setdefault(alias, block)
+        if SUBJECT_NUMBER_RE.fullmatch(number):
+            out.setdefault(number, chunk[:chunk.find("<!--end-->")])
     return out
+
+
+def joint_numbers(block: str) -> list[str]:
+    """The other numbers of a joint subject: "(Same subject as 2.650[J], ...)".
+
+    Read from the link targets, because the link text carries a "[J]" suffix.
+    my.harvard lists a joint subject ONCE, under any one of its numbers.
+    """
+    same = re.search(r"\(Same subject as (.*?)\)", block, re.S)
+    return re.findall(r'#([^"]+)"', same.group(1)) if same else []
+
+
+def _mit_order(number: str) -> tuple:
+    """Sort key putting "2.650" before "10.291": departments numerically."""
+    dept, _, rest = number.partition(".")
+    return (0, int(dept), rest) if dept.isdigit() else (1, dept, rest)
+
+
+def subject_details(block: str, season: str) -> tuple[str, str, list[str]]:
+    """(title, description, instructors) of a subject, for provisional listings.
+
+    Instructors may be per term ("Fall: <I>A. Wang</I><br>Spring: <I>...</I>");
+    when they are, only `season`'s are kept.
+    """
+    h3 = re.search(r"<h3>\s*\S+\s+(.*?)\s*<br>", block, re.S)
+    title = htmllib.unescape(re.sub(r"\s+", " ", h3.group(1))).strip() if h3 else ""
+    tail = block.split('<img alt="______" src="/icns/hr.gif">')[-1]
+    staff = re.search(r"<br>\s*(?:(?:Fall|IAP|Spring|Summer):\s*)?<I>", tail)
+    text = tail[:staff.start()] if staff else tail
+    description = htmllib.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text))).strip()
+    instructors: list[str] = []
+    if staff:
+        pairs = re.findall(r"(?:(Fall|IAP|Spring|Summer):\s*)?<I>([^<]*)</I>", tail[staff.start():])
+        seasoned = [names for s, names in pairs if s == season]
+        chosen = seasoned or [names for s, names in pairs if not s]
+        for names in chosen:
+            instructors += [n.strip() for n in htmllib.unescape(names).split(",")
+                            if n.strip() and n.strip() != "Staff"]
+    return title, description, list(dict.fromkeys(instructors))
 
 
 @dataclass(frozen=True)
@@ -277,22 +321,33 @@ def parse_section(times: str, year: int, begins: str | None, ends: str | None
 SECTION_RE = re.compile(r"<i>([^<]*)</i>\s*(?:\(\s*(?:<a[^>]*>)?([^<)]*)(?:</a>)?\s*\))?")
 
 
-def lecture_sections(block: str, year: int, term_start: str | None, term_end: str | None
-                     ) -> list[tuple[tuple[Meeting, ...] | None, str]]:
-    """Every lecture section the subject offers in the REGULAR term, as
-    (meetings or None if untimed, room).
+def regular_schedules(block: str) -> list[str]:
+    """The subject's schedule blocks for the REGULAR term (not IAP), uncancelled.
 
-    A subject's schedule is one or more `...<!--s-->` blocks. Blocks marked with
-    the "Pre-register for IAP" button are January (IAP) offerings and are
-    skipped: attaching them to the spring listing would put a January intensive
-    on every week of the spring term. Archived listings carry no buttons at all,
-    but they also drop IAP schedules entirely, so there is nothing to skip there.
+    A subject's schedule is one or more `...<!--s-->` blocks, and a subject the
+    term does not offer has none. Blocks marked with the "Pre-register for IAP"
+    button are January (IAP) offerings and are skipped: attaching them to the
+    spring listing would put a January intensive on every week of the spring
+    term. Archived listings carry no buttons at all, but they also drop IAP
+    schedules entirely, so there is nothing to skip there.
     """
     out = []
     for raw in block.split("<!--s-->")[:-1]:
         sched = raw[raw.rfind("<br>"):] if "<br>" in raw else raw
         if "iapprereg" in sched or re.search(r"<i>\s*IAP:\s*</i>", sched):
             continue
+        if "Subject Cancelled" in sched:
+            continue
+        out.append(sched)
+    return out
+
+
+def lecture_sections(block: str, year: int, term_start: str | None, term_end: str | None
+                     ) -> list[tuple[tuple[Meeting, ...] | None, str]]:
+    """Every lecture section the subject offers in the regular term, as
+    (meetings or None if untimed, room)."""
+    out = []
+    for sched in regular_schedules(block):
         text = re.sub(r"<[^>]+>", " ", sched)
         begins = re.search(r"\bBegins ([A-Z][a-z]{2} \d{1,2})\.", text)
         ends = re.search(r"\bEnds ([A-Z][a-z]{2} \d{1,2})\.", text)
@@ -329,26 +384,158 @@ def lecture_pattern(sections) -> tuple[tuple[Meeting, ...], str] | None:
 # The pass
 # ---------------------------------------------------------------------------
 
-def backfill(term: str = DEFAULT_TERM, delay: float = REQUEST_DELAY_SEC) -> dict:
-    empty = {"matched": 0, "timed": 0, "ambiguous": 0, "unmatched": 0}
+# Key prefix of a provisional listing (see publish_provisional). Harvard's keys
+# start with a numeric course id, so this can never collide with one. Mirrored
+# in server/main.py and public/app.js.
+PROVISIONAL_PREFIX = "mit:"
+# Harvard's own spelling, so the department filter groups both kinds together.
+MIT_DEPARTMENT = "Mass Institute of Technology"
+# MIT-internal programs, not courses: UROP research slots ("6.UR", "6.URG",
+# "SP.35UR") and UPOP ("2.EPE"). Every department schedules them, and my.harvard
+# listed none of them in 2026 Fall, so neither do provisional listings.
+NOT_CROSS_REGISTRABLE_RE = re.compile(r"[^.]+\.(?:\d*UR|URG|EPE)")
 
-    # Cheap check first: no MIT listings on the Harvard side means nothing to
-    # time, and ~94 Registrar pages would be fetched for nothing.
+
+def _write_meetings(conn, key: str, pattern, room: str) -> int:
+    # Replace rather than append, so a re-run is idempotent.
+    conn.execute("DELETE FROM meetings WHERE course_key = ?", (key,))
+    for m in pattern:
+        conn.execute(
+            """INSERT INTO meetings (course_key, day_mask, start_min, end_min,
+                                     raw_time, start_date, end_date, date_source,
+                                     location)
+               VALUES (?,?,?,?,?,?,?,'mit_feed',?)""",
+            (key, m.day_mask, m.start_min, m.end_min,
+             _label(m.day_mask, m.start_min, m.end_min), m.start_date, m.end_date,
+             room or None),
+        )
+    return len(pattern)
+
+
+def time_harvard_listings(conn, term: str, rows, lookup: dict[str, str], year: int,
+                          term_start: str | None, term_end: str | None) -> dict:
+    """Give my.harvard's own MIT listings their Registrar times."""
+    # Clear this pass's own earlier output for the term first, so a subject MIT
+    # has since cancelled, or given a second alternative time, loses its stale
+    # meeting instead of keeping it until the next full crawl happens to
+    # rewrite it. Only 'mit_feed' rows: nothing else is this pass's to delete.
+    conn.execute(
+        """DELETE FROM meetings WHERE date_source = 'mit_feed' AND course_key IN
+           (SELECT key FROM courses WHERE term = ? AND school = 'NONH' AND subject = 'MIT')""",
+        (term,),
+    )
+    matched = timed = ambiguous = unmatched = roomed = meetings_written = 0
+    for r in rows:
+        # my.harvard renders the MIT number as the code with an "MIT" prefix:
+        # "MIT1.000" is the Registrar's "1.000".
+        number = r["code"][3:] if r["code"].startswith("MIT") else r["code"]
+        block = lookup.get(number)
+        if block is None:
+            unmatched += 1
+            continue
+        matched += 1
+        found = lecture_pattern(lecture_sections(block, year, term_start, term_end))
+        if found is None:
+            ambiguous += 1
+            continue
+        meetings_written += _write_meetings(conn, r["key"], *found)
+        timed += 1
+        roomed += bool(found[1])
+    print(f"done: {len(rows)} MIT listing(s)  matched={matched}  timed={timed}  "
+          f"({meetings_written} meetings, {roomed} with a room)  "
+          f"no-single-pattern={ambiguous}  unmatched={unmatched}")
+    return {"listings": len(rows), "matched": matched, "timed": timed,
+            "ambiguous": ambiguous, "unmatched": unmatched,
+            "meetings": meetings_written, "roomed": roomed}
+
+
+def publish_provisional(conn, term: str, subjects: dict[str, tuple[str, str]], base: str,
+                        year: int, term_start: str | None, term_end: str | None) -> dict:
+    """List the term's MIT subjects straight from the Registrar.
+
+    my.harvard posts its MIT cross-registration listings for a term well after
+    MIT publishes the schedule (Spring 2027: none by late November, while MIT
+    pre-registration opens Dec 1). Until it does, every subject MIT offers in
+    the regular term is listed here as a PROVISIONAL row -- school NONH, shaped
+    like Harvard's own MIT rows, keyed `mit:<numbers>|1|<term>` and linking to
+    MIT's listing -- so students can plan around MIT now. The UI marks them as
+    not yet listed by Harvard: some may turn out not to be open to
+    cross-registration.
+
+    A joint subject is one row, as on my.harvard, keyed by all of its numbers so
+    a plan entry can be matched to whichever number Harvard later lists it
+    under. Provisional rows are dropped as soon as my.harvard lists any MIT
+    course for the term (see backfill).
+    """
+    season = term.split()[1]
+    ts = now_iso()
+    keep: set[str] = set()
+    seen_groups: set[frozenset] = set()
+    timed = roomed = meetings_written = 0
+    for number in sorted(subjects, key=_mit_order):
+        page, block = subjects[number]
+        if NOT_CROSS_REGISTRABLE_RE.fullmatch(number):
+            continue
+        group = frozenset([number, *joint_numbers(block)])
+        if group in seen_groups or not regular_schedules(block):
+            continue                    # already listed, or not offered this term
+        seen_groups.add(group)
+        numbers = sorted(group, key=_mit_order)
+        primary = numbers[0]
+        key = f"{PROVISIONAL_PREFIX}{'/'.join(numbers)}|1|{term}"
+        keep.add(key)
+
+        title, description, instructors = subject_details(block, season)
+        if len(numbers) > 1:
+            description = f"Same subject as {', '.join(numbers[1:])}. {description}".strip()
+        primary_page = subjects.get(primary, (page, block))[0]
+        conn.execute(
+            """INSERT INTO courses (key, course_id, crse_offer_nbr, code, subject, catalog,
+                                    section, term, title, school, department, description,
+                                    session, detail_url, instructors, first_seen, last_seen)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(key) DO UPDATE SET
+                   code=excluded.code, catalog=excluded.catalog, title=excluded.title,
+                   description=excluded.description, detail_url=excluded.detail_url,
+                   instructors=excluded.instructors, last_seen=excluded.last_seen""",
+            (key, key.split("|", 1)[0], "1", f"MIT{primary}", "MIT", primary.split(".")[0],
+             "1", term, title, "NONH", MIT_DEPARTMENT, description, "Full Term",
+             f"{base}{primary_page}#{primary}", json.dumps(instructors), ts, ts),
+        )
+        found = lecture_pattern(lecture_sections(block, year, term_start, term_end))
+        if found is None:
+            conn.execute("DELETE FROM meetings WHERE course_key = ?", (key,))
+            continue
+        meetings_written += _write_meetings(conn, key, *found)
+        timed += 1
+        roomed += bool(found[1])
+
+    # Subjects MIT has since cancelled or stopped offering this term.
+    stale = [r[0] for r in conn.execute(
+        "SELECT key FROM courses WHERE term = ? AND key GLOB ?",
+        (term, PROVISIONAL_PREFIX + "*")) if r[0] not in keep]
+    for key in stale:
+        conn.execute("DELETE FROM courses WHERE key = ?", (key,))
+    print(f"done: my.harvard lists no MIT courses for {term!r} yet -- {len(keep)} provisional "
+          f"listing(s) from the MIT Registrar, {timed} timed ({meetings_written} meetings, "
+          f"{roomed} with a room), {len(stale)} dropped")
+    return {"provisional": len(keep), "timed": timed, "meetings": meetings_written,
+            "roomed": roomed, "dropped": len(stale)}
+
+
+def backfill(term: str = DEFAULT_TERM, delay: float = REQUEST_DELAY_SEC) -> dict:
     conn = connect()
     rows = conn.execute(
-        "SELECT key, code FROM courses WHERE term = ? AND school = 'NONH' AND subject = 'MIT'",
-        (term,),
+        "SELECT key, code FROM courses WHERE term = ? AND school = 'NONH' AND subject = 'MIT' "
+        "AND key NOT GLOB ?",
+        (term, PROVISIONAL_PREFIX + "*"),
     ).fetchall()
-    if not rows:
-        print(f"term={term!r}: no MIT listings in the catalog")
-        record_run(conn, "mit_times", term, "skipped", detail="no MIT listings in the catalog")
-        conn.close()
-        return empty
     conn.close()
 
     # A fetch failure has to be recorded, not just raised: the workflow lets
     # this pass fail without failing the run, so an unrecorded failure would
-    # leave the UI showing whatever timestamp the last good run wrote.
+    # leave the UI showing whatever timestamp the last good run wrote. Existing
+    # rows, provisional ones included, are left exactly as they were.
     try:
         found = find_listing(term)
         if found is None:
@@ -357,14 +544,14 @@ def backfill(term: str = DEFAULT_TERM, delay: float = REQUEST_DELAY_SEC) -> dict
             record_run(conn, "mit_times", term, "skipped",
                        detail="the MIT Registrar does not list this term")
             conn.close()
-            return empty
+            return {}
         base, index = found
-        subjects: dict[str, str] = {}
+        subjects: dict[str, tuple[str, str]] = {}      # number -> (page, block)
         pages = 0
-        for page in department_pages(base, index, delay):
+        for name, page in department_pages(base, index, delay):
             pages += 1
             for number, block in split_subjects(page).items():
-                subjects.setdefault(number, block)
+                subjects.setdefault(number, (name, block))
     except Exception as e:  # noqa: BLE001
         conn = connect()
         record_run(conn, "mit_times", term, f"error: {e}"[:200])
@@ -384,58 +571,31 @@ def backfill(term: str = DEFAULT_TERM, delay: float = REQUEST_DELAY_SEC) -> dict
     year = int(term.split()[0])
 
     conn = connect()
-    # Clear this pass's own earlier output for the term first, so a subject MIT
-    # has since cancelled, or given a second alternative time, loses its stale
-    # meeting instead of keeping it until the next full crawl happens to
-    # rewrite it. Only 'mit_feed' rows: nothing else is this pass's to delete.
-    conn.execute(
-        """DELETE FROM meetings WHERE date_source = 'mit_feed' AND course_key IN
-           (SELECT key FROM courses WHERE term = ? AND school = 'NONH' AND subject = 'MIT')""",
-        (term,),
-    )
-    matched = timed = ambiguous = unmatched = roomed = meetings_written = 0
-    for r in rows:
-        # my.harvard renders the MIT number as the code with an "MIT" prefix:
-        # "MIT1.000" is the Registrar's "1.000".
-        number = r["code"][3:] if r["code"].startswith("MIT") else r["code"]
-        block = subjects.get(number)
-        if block is None:
-            unmatched += 1
-            continue
-        matched += 1
-
-        found = lecture_pattern(lecture_sections(block, year, term_start, term_end))
-        if found is None:
-            ambiguous += 1
-            continue
-        pattern, room = found
-
-        # Replace rather than append, so a re-run is idempotent.
-        conn.execute("DELETE FROM meetings WHERE course_key = ?", (r["key"],))
-        for m in pattern:
-            conn.execute(
-                """INSERT INTO meetings (course_key, day_mask, start_min, end_min,
-                                         raw_time, start_date, end_date, date_source,
-                                         location)
-                   VALUES (?,?,?,?,?,?,?,'mit_feed',?)""",
-                (r["key"], m.day_mask, m.start_min, m.end_min,
-                 _label(m.day_mask, m.start_min, m.end_min), m.start_date, m.end_date,
-                 room or None),
-            )
-            meetings_written += 1
-        timed += 1
-        roomed += bool(room)
-
+    if rows:
+        # my.harvard has posted its own MIT listings, which are what students
+        # actually register against: they supersede every provisional row, all
+        # at once. (Meetings go with them: ON DELETE CASCADE.)
+        dropped = conn.execute("DELETE FROM courses WHERE term = ? AND key GLOB ?",
+                               (term, PROVISIONAL_PREFIX + "*")).rowcount
+        lookup = {n: block for n, (_, block) in subjects.items()}
+        for n, (_, block) in subjects.items():
+            for alias in joint_numbers(block):
+                lookup.setdefault(alias, block)
+        stats = time_harvard_listings(conn, term, rows, lookup, year, term_start, term_end)
+        detail = (f"{stats['timed']} timed, {stats['roomed']} with a room; from the MIT "
+                  f"Registrar's {term} subject listing")
+        if dropped:
+            detail += f"; replaced {dropped} provisional listing(s)"
+        courses = stats["timed"]
+    else:
+        stats = publish_provisional(conn, term, subjects, base, year, term_start, term_end)
+        detail = (f"my.harvard lists no MIT courses for {term} yet: {stats['provisional']} "
+                  f"provisional listings from the MIT Registrar, {stats['timed']} timed")
+        courses = stats["provisional"]
     conn.commit()
-    record_run(conn, "mit_times", term, "ok", courses=timed,
-               detail=f"{timed} timed, {roomed} with a room; from the MIT Registrar's "
-                      f"{term} subject listing")
+    record_run(conn, "mit_times", term, "ok", courses=courses, detail=detail)
     conn.close()
-    print(f"done: {len(rows)} MIT listing(s)  matched={matched}  timed={timed}  "
-          f"({meetings_written} meetings, {roomed} with a room)  "
-          f"no-single-pattern={ambiguous}  unmatched={unmatched}")
-    return {"matched": matched, "timed": timed, "ambiguous": ambiguous,
-            "unmatched": unmatched, "meetings": meetings_written, "roomed": roomed}
+    return stats
 
 
 def _label(mask: int, start: int, end: int) -> str:

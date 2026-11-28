@@ -70,6 +70,8 @@ def make_session() -> requests.Session:
 
 
 def fetch(session: requests.Session, url: str) -> str | None:
+    # Only my.harvard paths ("/course/..."): provisional MIT listings carry an
+    # absolute student.mit.edu URL, and the queries below filter them out.
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             r = session.get(BASE + url, timeout=REQUEST_TIMEOUT_SEC)
@@ -93,7 +95,7 @@ def learn_full_term_range(conn, session, term: str, sample: int = 15) -> None:
         """SELECT DISTINCT c.key, c.detail_url FROM courses c
            JOIN meetings m ON m.course_key = c.key
            WHERE c.term = ? AND c.session = 'Full Term' AND m.start_date IS NULL
-             AND c.detail_url != '' LIMIT ?""",
+             AND c.detail_url LIKE '/%' LIMIT ?""",
         (term, sample),
     ).fetchall()
     if not rows:
@@ -136,7 +138,7 @@ def backfill(term: str = DEFAULT_TERM, do_all: bool = False,
     rows = conn.execute(
         f"""SELECT DISTINCT c.key, c.detail_url, c.school, c.session
             FROM courses c JOIN meetings m ON m.course_key = c.key
-            WHERE c.term = ? {where} AND c.detail_url != ''""",
+            WHERE c.term = ? {where} AND c.detail_url LIKE '/%'""",
         (term,),
     ).fetchall()
     if limit:

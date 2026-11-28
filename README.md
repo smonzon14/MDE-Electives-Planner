@@ -368,12 +368,37 @@ come from the Registrar's academic calendar feed.
 > context to `ECDHE+AESGCM` — a stricter cipher list, with certificate
 > verification unchanged.
 
-**It can only ever add a time to a course my.harvard already lists.** The pass
+**Once my.harvard lists a term's MIT courses, only those are shown.** The pass
 iterates over the `NONH`/`MIT` rows in our catalog and looks each one up in the
 listing; MIT subjects Harvard does not list are ignored. If Harvard doesn't list
-it, you can't register for it, so it has no business appearing here. A term with
-no MIT rows yet (my.harvard posts spring cross-registration listings well after
-MIT publishes its schedule) is skipped before anything is fetched.
+it, you can't register for it, so it has no business appearing here.
+
+**Before then, MIT's own listing stands in — provisionally.** my.harvard posts a
+term's MIT cross-registration listings well after MIT publishes its schedule:
+for Spring 2027 it had none in late November, while MIT pre-registration opened
+December 1. For a term with *no* Harvard MIT rows, the pass instead lists every
+subject MIT schedules that term (regular term only — IAP blocks, cancelled
+subjects, and the MIT-internal UROP `.UR`/`.URG` and UPOP `.EPE` slots are left
+out) as a **provisional** NONH row:
+
+- shaped like Harvard's own MIT rows (`code` `MIT6.1010`, department "Mass
+  Institute of Technology", session "Full Term"), plus the Registrar's title,
+  description and instructors, and the same times, rooms and dates as above;
+- keyed `mit:<number>[/<joint number>…]|1|<term>` and linking to MIT's listing
+  rather than my.harvard. A joint subject is one row, as on my.harvard, and
+  its other numbers are in the description so searching any of them finds it;
+- badged **not yet on my.harvard** in the UI, because some may turn out not to
+  be open to cross-registration.
+
+As a check on that rule: in 2026 Fall, 1,901 of Harvard's 2,009 MIT listings
+were subjects with a Registrar schedule block, and the subjects MIT scheduled
+that Harvard did not list were almost all UROP/UPOP slots.
+
+The first refresh after my.harvard lists **any** MIT course for the term drops
+every provisional row at once and times Harvard's rows instead. A plan that
+saved a provisional course is not lost: `/api/plan` resolves the old key to
+Harvard's row by any of its numbers and returns `replaces`, and the browser
+rewrites its saved key (`Store.replacePlanKey`).
 
 | | 2026 Fall |
 |---|---:|

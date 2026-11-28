@@ -235,6 +235,18 @@ export const Store = {
     return i < 0;   // true if it was added
   },
 
+  /** Swap a plan key for the one the catalog now uses, keeping its position.
+   *  A provisional MIT listing is replaced by my.harvard's own once Harvard
+   *  posts the term's MIT courses; the server reports the pair. */
+  replacePlanKey(term, oldKey, newKey) {
+    const b = bucket(term);
+    const i = b.plan.indexOf(oldKey);
+    if (i < 0 || oldKey === newKey) return;
+    if (b.plan.includes(newKey)) b.plan.splice(i, 1);
+    else b.plan[i] = newKey;
+    persist();
+  },
+
   // ------------------------------------------------------ export / import ---
   //
   // The account-free substitute for sync: a plain JSON file the student moves
