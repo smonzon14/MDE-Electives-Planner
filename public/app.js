@@ -51,8 +51,18 @@ const fmt = (m) => {
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 // my.harvard stores detail_url as "/course/COMPSCI2360R/2026-Fall/Full-Term/001".
+// Provisional MIT listings store an absolute student.mit.edu URL instead.
 const MYHARVARD = "https://my.harvard.edu";
-const courseUrl = (c) => (c && c.detail_url) ? MYHARVARD + c.detail_url : null;
+const courseUrl = (c) => !(c && c.detail_url) ? null
+  : /^https?:\/\//.test(c.detail_url) ? c.detail_url : MYHARVARD + c.detail_url;
+
+// An MIT subject listed from MIT's own Registrar because my.harvard has not
+// posted the term's MIT cross-registration listings yet (ingest/mit_times.py).
+// Keyed "mit:..."; replaced by Harvard's own row once it exists.
+const isProvisional = (c) => String(c?.key || "").startsWith("mit:");
+const PROVISIONAL_NOTE = "my.harvard hasn't posted MIT cross-registration listings " +
+  "for this term yet, so this comes straight from MIT's subject listing. Confirm " +
+  "it is open to Harvard cross-registration before counting on it.";
 
 // A meeting's room, where the source publishes one. Only MIT does: my.harvard
 // gates room-level location behind HarvardKey ("Sign In to see location"), so
@@ -78,7 +88,8 @@ const extLink = (c, label, cls = "") => {
   const u = courseUrl(c);
   return u
     ? `<a class="${cls} ext" href="${esc(u)}" target="_blank" rel="noopener noreferrer"
-         title="Open ${esc(c.code || label)} on my.harvard">${label}<span class="exti">↗</span></a>`
+         title="Open ${esc(c.code || label)} ${isProvisional(c)
+           ? "in MIT's subject listing" : "on my.harvard"}">${label}<span class="exti">↗</span></a>`
     : `<span class="${cls}">${label}</span>`;
 };
 
@@ -706,6 +717,8 @@ function courseCard(c, inPlan) {
           <span class="badge level" title="${esc(pol.level_label || "")}">${
             esc(pol.level_short || pol.level_label || "")}</span>
           ${policyBadges(pol)}${lists}${extra}${auditBadge(c)}
+          ${isProvisional(c) ? `<span class="badge provisional" title="${esc(PROVISIONAL_NOTE)}"
+              >not yet on my.harvard</span>` : ""}
         </div>
         <div class="r-actions">
           ${c.enrolled ? `<span class="badge req">enrolled</span>`
@@ -838,6 +851,11 @@ async function loadPlan() {
       <div class="skel skel-line" style="width:65%"></div></div>`;
   }
   const d = await post("/api/plan", { ...personal(), term: term(), buffer_min: buffer() });
+  // A provisional MIT listing the student saved has been replaced by
+  // my.harvard's own; keep the saved plan pointing at the live row.
+  for (const c of d.items) {
+    if (c.replaces) Store.replacePlanKey(term(), c.replaces, c.key);
+  }
   state.plan = new Map(d.items.map((c) => [c.key, c]));
   state.electivesThisTerm = d.electives_this_term;
   $("#planCount").textContent = String(keys.length);

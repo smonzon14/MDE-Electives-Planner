@@ -289,6 +289,31 @@ def _blocks(meetings: list[dict], label: str = "") -> list[Block]:
                   m.get("start_date"), m.get("end_date")) for m in meetings]
 
 
+# Provisional MIT listings (ingest/mit_times.py publish_provisional) are keyed
+# "mit:<number>[/<joint number>...]|1|<term>" and are deleted once my.harvard
+# lists the term's MIT courses itself.
+PROVISIONAL_MIT_PREFIX = "mit:"
+
+
+def _replacement_for_provisional(conn, term: str, key: str):
+    """The row that replaced a deleted provisional MIT listing, or None.
+
+    A joint subject's key carries all of its numbers because my.harvard lists
+    it under any one of them. Harvard's own row is preferred; another
+    provisional row covers MIT renumbering a joint group between refreshes.
+    """
+    numbers = key[len(PROVISIONAL_MIT_PREFIX):].split("|", 1)[0].split("/")
+    codes = [f"MIT{n}" for n in numbers if n]
+    if not codes:
+        return None
+    return conn.execute(
+        f"SELECT * FROM courses WHERE term = ? AND school = 'NONH' "
+        f"AND code IN ({','.join('?' * len(codes))}) "
+        f"ORDER BY key GLOB 'mit:*', key LIMIT 1",
+        [term, *codes],
+    ).fetchone()
+
+
 def _plan_courses(conn, term: str, keys: list[str]) -> list[dict]:
     """Hydrate plan course keys into catalog rows, with meetings attached."""
     keys = [k for k in dict.fromkeys(keys) if k]
@@ -298,9 +323,22 @@ def _plan_courses(conn, term: str, keys: list[str]) -> list[dict]:
     rows = conn.execute(
         f"SELECT * FROM courses WHERE key IN ({marks}) AND term = ?", [*keys, term]
     ).fetchall()
+    found = {r["key"] for r in rows}
+    replaces: dict[str, str] = {}
+    for k in keys:
+        if k in found or not k.startswith(PROVISIONAL_MIT_PREFIX):
+            continue
+        row = _replacement_for_provisional(conn, term, k)
+        if row is not None and row["key"] not in found:
+            rows.append(row)
+            found.add(row["key"])
+            replaces[row["key"]] = k
     courses = []
     for r in rows:
         d = dict(r)
+        if d["key"] in replaces:
+            # Tells the browser to rewrite its saved key (public/app.js loadPlan).
+            d["replaces"] = replaces[d["key"]]
         d["instructors"] = json.loads(d.get("instructors") or "[]")
         courses.append(d)
     _attach_meetings(conn, courses)
