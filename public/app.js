@@ -36,12 +36,14 @@ const CALENDAR_URL = "https://my.harvard.edu/calendar/load/";
 const state = {
   meta: null, policy: null,
   results: [], locked: [], plan: new Map(), hiddenTba: 0,
-  preview: [], offset: 0, limit: 100, total: 0,
+  preview: [], offset: 0, limit: 50, total: 0,   // offset: start of the page shown
   electivesThisTerm: 2,
   extension: false,        // set true when the extension announces itself
   slots: [],               // per-slot combination filters
   comboOffset: 0, comboLimit: 20, comboTotal: 0, comboRan: false,
   comboPage: [],           // the combinations currently on screen
+  saved: [],               // saved-for-later cards, newest first
+  report: null,            // the last plan check, for the rail's progress card
 };
 
 const fmt = (m) => {
@@ -191,6 +193,7 @@ async function boot() {
   const chosen = terms.includes(savedTerm) ? savedTerm : state.meta.default_term;
   $("#term").innerHTML = terms
     .map((t) => `<option ${t === chosen ? "selected" : ""}>${esc(t)}</option>`).join("");
+  renderTermSwitch();
 
   $("#buffer").value = String(Store.getSetting("buffer_min", 15));
 
@@ -399,11 +402,56 @@ function electivesThisTerm() {
   return map[`${p?.year ?? 1}-${p?.season ?? "Fall"}`] ?? 2;
 }
 
-const FILTER_TABS = new Set(["list"]);
+// ----------------------------------------------------------------- views ---
+//
+// Three places to be, all reached from the rail: Search (courses, or
+// combinations of them), Saved, and My profile & plan. The calendar sits
+// beside every one of them, so none of these switches touches it.
 
-function renderFilterBarVisibility() {
-  const active = document.querySelector(".tab.active")?.dataset.tab;
-  $("#filterBar").hidden = !FILTER_TABS.has(active);
+function showView(name) {
+  $$("[data-view]").forEach((b) => {
+    const on = b.dataset.view === name;
+    b.classList.toggle("active", on);
+    if (on) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
+  $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
+  window.scrollTo(0, 0);
+}
+
+/** Courses or Combinations: two ways of searching, one place. */
+function showMode(name) {
+  $$("[data-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === name)));
+  $$(".mode").forEach((m) => m.classList.toggle("active", m.id === `mode-${name}`));
+  if (name === "combos" && !$("#slotCards").children.length) renderSlotCards();
+}
+
+// "2027 Spring" -> season "Spring", year "2027"; anything else stays whole.
+function termParts(t) {
+  const m = /^(\d{4})\s+(\S+)$/.exec(String(t).trim());
+  return m ? { season: m[2], year: m[1] } : { season: String(t), year: "" };
+}
+
+/** Draw #term as a segmented switch when there are few enough terms to fit. */
+function renderTermSwitch() {
+  const sel = $("#term");
+  const opts = [...sel.options];
+  const seg = $("#termSeg");
+  const useSeg = opts.length > 1 && opts.length <= 3;
+  seg.hidden = !useSeg;
+  sel.hidden = useSeg;
+  if (!useSeg) return;
+  seg.innerHTML = opts.map((o) => {
+    const { season, year } = termParts(o.value);
+    return `<button type="button" data-term="${esc(o.value)}"
+        aria-pressed="${o.value === sel.value}"><span class="ts-season">${esc(season)}</span>
+        <span class="ts-year">${esc(year)}</span></button>`;
+  }).join("");
+  $$("#termSeg [data-term]").forEach((b) => b.addEventListener("click", () => {
+    if (sel.value === b.dataset.term) return;
+    sel.value = b.dataset.term;
+    sel.dispatchEvent(new Event("change"));
+  }));
 }
 
 function renderProfileChip() {
@@ -412,8 +460,44 @@ function renderProfileChip() {
     ? `Year ${p.year} ${p.season}` +
       (p.seas_background ? ` · SEAS${p.seas_areas.length ? " " + p.seas_areas.join("/") : ""}` : "") +
       (p.physical_design_background ? " · design" : "")
-    : "background not set";
-  $("#fbProfile").classList.toggle("unset", !p);
+    : "Background not set";
+  $("#profileCard").classList.toggle("unset", !p);
+}
+
+/** The rail card's progress: electives counted so far, and open issues.
+ *
+ *  Reads the last plan report. With nothing planned or enrolled there is no
+ *  report (loadPlanItems skips the request), which the card says plainly. */
+function renderPlanSummary() {
+  const r = state.report;
+  const need = r?.electives_required ?? state.policy?.electives_total ?? 9;
+  const have = r ? r.counted_total : 0;
+  const issues = r ? r.issues.length : 0;
+  $("#pcBar").innerHTML = Array.from({ length: need },
+    (_, i) => `<span class="${i < have ? "on" : ""}"></span>`).join("");
+  $("#pcCount").textContent = r ? `${have} of ${need} electives` : "Nothing planned yet";
+  $("#pcShort").textContent = `${have}/${need}`;
+  const flag = $("#pcFlag");
+  flag.hidden = !issues;
+  flag.textContent = `${issues} issue${issues === 1 ? "" : "s"}`;
+  const card = $("#profileCard");
+  card.classList.toggle("flagged", issues > 0);
+  // The compact rail shows only "3/9", so the whole story goes in the tooltip.
+  card.title = `My profile & plan: ${$("#fbProfileText").textContent}. ` +
+    (r ? `${have} of ${need} electives counted` : "Nothing planned yet") +
+    (issues ? `, ${issues} issue${issues === 1 ? "" : "s"} in the plan check.` : ".");
+}
+
+/** What the plan page says about imported classes for this term. */
+function renderEnrolled() {
+  const imported = Store.locked(term()).filter((i) => i.source === "harvard");
+  const blocks = Store.locked(term()).length - imported.length;
+  const classes = new Set(imported.map((i) => i.course_key || i.title || i.code)).size;
+  $("#enrolledSummary").textContent = (classes
+    ? `${classes} class${classes === 1 ? "" : "es"} imported from my.harvard for ${term()}.`
+    : `Nothing imported for ${term()} yet, so every course looks like it fits.`) +
+    (blocks ? ` Plus ${blocks} block${blocks === 1 ? "" : "s"} you added by hand.` : "");
+  $("#importBtn").textContent = classes ? "Re-import" : "Import my classes";
 }
 
 function renderProfile() {
@@ -513,6 +597,7 @@ async function saveProfile() {
 
 function loadLocked() {
   state.locked = Store.locked(term());
+  renderEnrolled();
   renderGrid();
 }
 
@@ -540,44 +625,106 @@ function searchBody(extra = {}) {
   };
 }
 
-async function search(append = false) {
-  if (!append) state.offset = 0;
+// Results come a page at a time. Every request bumps this, and a response
+// that is no longer the latest is dropped: paging and typing can both fire
+// requests faster than they return, and an older page must not land last.
+let searchSeq = 0;
+
+/** Fetch the page at state.offset.
+ *
+ *  A page past the end falls back to the last one. That happens when the
+ *  total shrinks under the student: with "fits my schedule" on, adding a
+ *  course to the plan can make others clash and drop out of the results.
+ *  Returns null when a newer request has superseded this one. */
+async function fetchPage() {
+  const seq = ++searchSeq;
+  let d = await post("/api/search",
+    searchBody({ limit: state.limit, offset: state.offset }));
+  if (seq === searchSeq && state.offset > 0 && state.offset >= d.total) {
+    state.offset = Math.max(0, Math.floor((d.total - 1) / state.limit) * state.limit);
+    d = await post("/api/search",
+      searchBody({ limit: state.limit, offset: state.offset }));
+  }
+  return seq === searchSeq ? d : null;
+}
+
+/** Search from the first page, or with keepPage re-fetch the page on screen. */
+async function search(keepPage = false) {
+  if (!keepPage) state.offset = 0;
   // Nothing on screen yet -> skeletons. Something on screen -> dim it, because
   // replacing readable results with skeletons on every filter tweak flickers.
-  if (!append && !state.results.length) $("#results").innerHTML = skeletonCards(6);
+  if (!state.results.length) $("#results").innerHTML = skeletonCards(6);
   else setRefreshing("#results", true);
   $("#resultCount").innerHTML = `${$("#resultCount").textContent} <span class="spin"></span>`;
   let d;
   try {
-    d = await post("/api/search",
-      searchBody({ limit: state.limit, offset: state.offset }));
-  } finally {
+    d = await fetchPage();
+  } catch (e) {
     setRefreshing("#results", false);
+    throw e;
   }
+  if (!d) return;                      // superseded; the newer request renders
+  setRefreshing("#results", false);
   state.total = d.total;
   state.electivesThisTerm = d.electives_this_term;
   state.hiddenTba = d.hidden_tba || 0;
-  state.results = append ? state.results.concat(d.results) : d.results;
+  state.results = d.results;
   renderResults();
 }
 
-// Re-fetch what's already on screen, keeping the user's scroll depth.
+// Re-fetch the page on screen without moving off it.
 // Needed because plan membership changes the `plan_conflicts` annotation on
 // OTHER courses -- re-rendering from the cached results would leave every row
 // showing a stale badge until the next search.
-async function refreshResults() {
-  const shown = Math.max(state.limit, state.results.length);
-  setRefreshing("#results", true);
-  let d;
-  try {
-    d = await post("/api/search", searchBody({ limit: shown, offset: 0 }));
-  } finally {
-    setRefreshing("#results", false);
-  }
-  state.total = d.total;
-  state.hiddenTba = d.hidden_tba || 0;
-  state.results = d.results;
-  renderResults();
+const refreshResults = () => search(true);
+
+/** Show page n (0-based) and bring the top of the list into view. */
+async function goToPage(n) {
+  state.offset = n * state.limit;
+  const head = $("#resultCount");
+  head.closest(".result-head").scrollIntoView({ block: "start" });
+  await search(true);
+  // The pager that was clicked has been redrawn, so keyboard focus would
+  // otherwise fall back to the top of the page.
+  head.focus({ preventScroll: true });
+}
+
+/** Page numbers to show: the first, the last, and two either side of the
+ *  current one, with "gap" where pages are skipped. All 0-based. */
+function pageItems(cur, last) {
+  const keep = new Set([0, last]);
+  for (let p = cur - 2; p <= cur + 2; p++) if (p >= 0 && p <= last) keep.add(p);
+  const sorted = [...keep].sort((a, b) => a - b);
+  const out = [];
+  sorted.forEach((p, i) => {
+    if (i && p - sorted[i - 1] === 2) out.push(p - 1);   // a gap of one: just show it
+    else if (i && p - sorted[i - 1] > 2) out.push("gap");
+    out.push(p);
+  });
+  return out;
+}
+
+function renderResultPager() {
+  const nav = $("#resultPager");
+  const pages = Math.ceil(state.total / state.limit);
+  nav.hidden = pages <= 1 || !state.results.length;
+  if (nav.hidden) { nav.innerHTML = ""; return; }
+  const cur = Math.floor(state.offset / state.limit);
+  const last = pages - 1;
+  nav.innerHTML =
+    `<button class="pg pg-step" data-page="${cur - 1}" ${cur === 0 ? "disabled" : ""}
+        aria-label="Previous page">← Previous</button>` +
+    pageItems(cur, last).map((p) => p === "gap"
+      ? `<span class="pg-gap" aria-hidden="true">…</span>`
+      : `<button class="pg${p === cur ? " current" : ""}" data-page="${p}"
+            ${p === cur ? 'aria-current="page"' : ""}
+            aria-label="Page ${p + 1} of ${pages}">${p + 1}</button>`).join("") +
+    `<button class="pg pg-step" data-page="${cur + 1}" ${cur === last ? "disabled" : ""}
+        aria-label="Next page">Next →</button>`;
+  $$("#resultPager [data-page]").forEach((b) => b.addEventListener("click", () => {
+    const p = Number(b.dataset.page);
+    if (p !== cur) goToPage(p);
+  }));
 }
 
 function policyBadges(pol) {
@@ -680,7 +827,24 @@ function closeAudits(root = document) {
     .forEach((b) => b.setAttribute("aria-expanded", "false"));
 }
 
-function courseCard(c, inPlan) {
+// The saved list is a wishlist: courses kept for later that are not on the
+// calendar or in the policy check. Every card can save itself; once saved it
+// says so, and the Saved view is where it can be unsaved.
+const MAX_SAVED = 200;   // server/main.py MAX_SAVED
+
+function saveControl(c, savedView) {
+  if (savedView) {
+    return `<button class="pin ghost" data-unsave="${esc(c.key)}"
+      title="Take this off your saved list">Unsave</button>`;
+  }
+  if (c.enrolled) return "";
+  return Store.isSaved(term(), c.key)
+    ? `<span class="saved-mark" title="On your saved list (Saved, in the menu)">★ Saved</span>`
+    : `<button class="pin ghost save" data-save="${esc(c.key)}"
+        title="Keep this on your saved list for later, without adding it to your plan">☆ Save</button>`;
+}
+
+function courseCard(c, inPlan, { savedView = false } = {}) {
   const times = c.meetings.length
     ? c.meetings.map(meetingTime).join(" · ")
     : "No fixed meeting time";
@@ -730,9 +894,10 @@ function courseCard(c, inPlan) {
               >not yet on my.harvard</span>` : ""}
         </div>
         <div class="r-actions">
+          ${saveControl(c, savedView)}
           ${c.enrolled ? `<span class="badge req">enrolled</span>`
             : `<button class="pin ghost" data-plan="${esc(c.key)}">${
-                inPlan ? "Remove" : "Add to plan"}</button>`}
+                inPlan ? (savedView ? "Remove from plan" : "Remove") : "Add to plan"}</button>`}
         </div>
       </div>
       ${warns}
@@ -741,10 +906,12 @@ function courseCard(c, inPlan) {
 
 function renderResults() {
   // Also clears the in-flight spinner appended by search().
+  const from = state.offset + 1, to = state.offset + state.results.length;
   $("#resultCount").textContent =
     `${state.total.toLocaleString()} matching section${state.total === 1 ? "" : "s"}` +
-    (state.results.length < state.total ? ` — showing ${state.results.length}` : "");
-  $("#loadMore").hidden = state.results.length >= state.total;
+    (state.results.length && state.results.length < state.total
+      ? ` · showing ${from.toLocaleString()}–${to.toLocaleString()}` : "");
+  renderResultPager();
 
   // A school can be entirely untimed early in a planning cycle -- GSD had 153
   // Spring 2027 sections and not one meeting time. Since "include TBA" is off
@@ -785,6 +952,14 @@ function wireCards(sel, source) {
     e.stopPropagation();
     await togglePlan(b.dataset.plan, b);
   }));
+  $$(`${sel} [data-save]`).forEach((b) => b.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    await setSaved(b.dataset.save, true, b);
+  }));
+  $$(`${sel} [data-unsave]`).forEach((b) => b.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    await setSaved(b.dataset.unsave, false, b);
+  }));
   // stopPropagation throughout: the whole row is clickable, and the document
   // handler below closes every popover on any other click.
   $$(`${sel} [data-auditinfo]`).forEach((b) => {
@@ -808,6 +983,7 @@ function wireCards(sel, source) {
 function knownCourse(key) {
   return state.plan.get(key)
     || state.results.find((c) => c.key === key)
+    || state.saved.find((c) => c.key === key)
     || state.comboPage.flat().find((c) => c.key === key)
     || null;
 }
@@ -823,7 +999,6 @@ async function togglePlan(key, btn = null) {
   const course = knownCourse(key);
   if (added && course) state.plan.set(key, { ...course, in_plan: 1, enrolled: false });
   else if (!added) state.plan.delete(key);
-  $("#planCount").textContent = String(Store.plan(t).length);
   renderGrid();
 
   await withBusy(btn, async () => {
@@ -837,13 +1012,20 @@ async function togglePlan(key, btn = null) {
   renderGrid();
 }
 
+// Every change to the schedule or the plan ends here, and saved cards carry
+// the same clash and in-plan annotations as the plan's, so both reload.
 async function loadPlan() {
+  await Promise.all([loadPlanItems(), loadSaved()]);
+}
+
+async function loadPlanItems() {
   const keys = Store.plan(term());
   const locked = Store.lockedForApi(term());
   // Skip the round trip when there is nothing at all to report on.
   if (!keys.length && !locked.some((l) => l.course_key)) {
     state.plan = new Map();
-    $("#planCount").textContent = "0";
+    state.report = null;
+    renderPlanSummary();
     renderPlan();
     $("#planReport").innerHTML = `<div class="notofficial">
       <b>This is a self-check, not an approval.</b> The MDE program office
@@ -867,7 +1049,8 @@ async function loadPlan() {
   }
   state.plan = new Map(d.items.map((c) => [c.key, c]));
   state.electivesThisTerm = d.electives_this_term;
-  $("#planCount").textContent = String(keys.length);
+  state.report = d.report;
+  renderPlanSummary();
   renderPlan();
   renderGrid();
   renderReport(d.report);
@@ -880,6 +1063,81 @@ function renderPlan() {
     : `<li class="empty" style="border:0;cursor:default">
         No courses in your plan yet. Add them from the course list.</li>`;
   wireCards("#planList", items);
+}
+
+// ----------------------------------------------------------------- saved ---
+
+async function setSaved(key, on, btn = null) {
+  const t = term();
+  if (on && Store.saved(t).length >= MAX_SAVED) {
+    toast(`Your saved list is full (${MAX_SAVED}). Unsave something first.`, "warn");
+    return;
+  }
+  Store.setSaved(t, key, on);
+  // Show it at once from what is already on screen; loadSaved then brings the
+  // server's annotations for it.
+  if (on) {
+    const course = knownCourse(key);
+    if (course && !state.saved.some((c) => c.key === key)) state.saved.unshift(course);
+  } else {
+    state.saved = state.saved.filter((c) => c.key !== key);
+  }
+  renderSaved();
+  rerenderCards();
+  if (on) toast("Saved for later. Find it under Saved in the menu.");
+  await withBusy(btn, loadSaved);
+}
+
+/** Redraw the cards on screen from what is already loaded, so their save
+ *  controls reflect the list without another search. */
+function rerenderCards() {
+  if (state.results.length) renderResults();
+  renderPlan();
+}
+
+async function loadSaved() {
+  const t = term();
+  const keys = Store.saved(t).slice(0, MAX_SAVED);
+  if (!keys.length) {
+    state.saved = [];
+    renderSaved();
+    return;
+  }
+  const d = await post("/api/courses",
+                       { ...personal(), term: t, keys, buffer_min: buffer() });
+  if (t !== term()) return;            // the term changed while this was in flight
+  for (const c of d.items) {
+    if (c.replaces) Store.replaceSavedKey(t, c.replaces, c.key);
+  }
+  state.saved = d.items;
+  renderSaved(keys.length - d.items.length);
+}
+
+function renderSaved(missing = 0) {
+  const items = state.saved;
+  $("#savedCount").textContent = String(Store.saved(term()).length);
+  $("#savedList").innerHTML = items.length
+    ? items.map((c) => courseCard(c, Store.inPlan(term(), c.key), { savedView: true })).join("")
+    : `<li class="empty" style="border:0;cursor:default">
+        Nothing saved yet. Use ☆ Save on any course to keep it here for later.</li>`;
+  wireCards("#savedList", items);
+
+  // A saved course the catalog no longer lists this term can't be drawn as a
+  // card, so it couldn't be unsaved either; say so and offer to drop it.
+  const note = $("#savedMissing");
+  note.hidden = !missing;
+  if (missing) {
+    note.innerHTML = `${missing} saved course${missing === 1 ? " is" : "s are"} no longer
+      listed for this term. <button id="savedPrune" class="ghost tiny">Remove ${
+      missing === 1 ? "it" : "them"}</button>`;
+    $("#savedPrune").addEventListener("click", () => {
+      const live = new Set(state.saved.map((c) => c.key));
+      for (const k of Store.saved(term()).slice()) {
+        if (!live.has(k)) Store.setSaved(term(), k, false);
+      }
+      renderSaved();
+    });
+  }
 }
 
 function renderReport(r) {
@@ -1346,7 +1604,6 @@ async function toggleComboInPlan(combo, btn = null) {
     }
   }
   setPreview([]);
-  $("#planCount").textContent = String(Store.plan(t).length);
   renderGrid();      // instant feedback; the fetches below reconcile
 
   await withBusy(btn, () => Promise.all([loadPlan(), refreshResults()]));
@@ -1358,7 +1615,7 @@ async function toggleComboInPlan(combo, btn = null) {
     ? `Removed ${n} course${n === 1 ? "" : "s"}. Plan now has ${total}.`
     : `Added ${n} course${n === 1 ? "" : "s"}. Plan now has ${total} of ${want} ` +
       `elective${want === 1 ? "" : "s"} for this term.` +
-      (total > want ? " That's more than this term needs — check My plan." : ""),
+      (total > want ? " That's more than this term needs — check My profile & plan." : ""),
     !removing && total > want ? "warn" : "ok");
 }
 
@@ -1567,8 +1824,8 @@ function importData(file) {
   reader.onload = async () => {
     try {
       const r = Store.import(String(reader.result));
-      toast(`Loaded ${r.locked} locked block(s) and ${r.plan} plan course(s) ` +
-            `across ${r.terms.length} term(s).`);
+      toast(`Loaded ${r.locked} locked block(s), ${r.plan} plan course(s) and ` +
+            `${r.saved} saved course(s) across ${r.terms.length} term(s).`);
       $("#buffer").value = String(Store.getSetting("buffer_min", 15));
       await refreshAll();
     } catch (e) {
@@ -1670,9 +1927,9 @@ $("#buffer").addEventListener("change", async () => {
 });
 $("#term").addEventListener("change", async () => {
   Store.setSetting("term", term());
+  renderTermSwitch();
   await refreshAll();
 });
-$("#loadMore").addEventListener("click", () => { state.offset += state.limit; search(true); });
 $("#findCombos").addEventListener("click", () => findCombos(true));
 $("#pick").addEventListener("change", () => {
   renderSlotCards();
@@ -1690,6 +1947,7 @@ $("#editProfile").addEventListener("click", openProfile);
 $("#cancelProfile").addEventListener("click", () => { $("#profileModal").hidden = true; });
 $("#saveProfile").addEventListener("click", saveProfile);
 $("#gridAddBlock").addEventListener("click", () => openBlock());
+$("#addBlockBtn").addEventListener("click", () => openBlock());
 $("#scheduleToggle").addEventListener("click", () =>
   setDrawer(!$("#schedulePane").classList.contains("open")));
 $("#scheduleClose").addEventListener("click", () => setDrawer(false));
@@ -1709,7 +1967,6 @@ drawerQuery.addEventListener("change", (e) => {
   }
   renderGrid();
 });
-$("#fbProfile").addEventListener("click", openProfile);
 $("#cancelBlock").addEventListener("click", () => { $("#blockModal").hidden = true; });
 $("#saveBlock").addEventListener("click", saveBlock);
 
@@ -1754,7 +2011,7 @@ $("#importFile").addEventListener("change", (e) => {
   e.target.value = "";
 });
 $("#resetBtn").addEventListener("click", async () => {
-  if (!confirm("Delete your profile, locked schedule and plan from this browser? " +
+  if (!confirm("Delete your profile, locked schedule, plan and saved courses from this browser? " +
                "This cannot be undone — export a backup first if you want one.")) return;
   Store.clear();
   await refreshAll();
@@ -1782,15 +2039,9 @@ $("#pSeasBg").addEventListener("change", () => {
   $("#pAreasWrap").hidden = !$("#pSeasBg").checked;
 });
 
-$$(".tab").forEach((t) => t.addEventListener("click", () => {
-  $$(".tab").forEach((x) => x.classList.remove("active"));
-  $$(".tabpanel").forEach((x) => x.classList.remove("active"));
-  t.classList.add("active");
-  $(`#tab-${t.dataset.tab}`).classList.add("active");
-  renderFilterBarVisibility();
-  if (t.dataset.tab === "combos" && !$("#slotCards").children.length) renderSlotCards();
-}));
-renderFilterBarVisibility();
+$$("[data-view]").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
+$$("[data-goto]").forEach((b) => b.addEventListener("click", () => showView(b.dataset.goto)));
+$$("[data-mode]").forEach((b) => b.addEventListener("click", () => showMode(b.dataset.mode)));
 
 // "4 minutes ago" goes stale on a tab left open all afternoon.
 setInterval(() => { if (state.meta) renderMeta(); }, 60_000);

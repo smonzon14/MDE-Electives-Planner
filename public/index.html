@@ -34,38 +34,65 @@
 </head>
 <body>
 
-<header class="topbar">
+<!-- Layout: a left rail (term, the two places to look for courses, and the
+     profile-and-plan card), the main column, and the calendar beside it. The
+     rail is full width where there is room, icons-with-labels while the
+     calendar shares the screen, and a top bar on phones -- see styles.css. -->
+<div class="app">
+<nav class="rail" aria-label="Main">
   <div class="brand">
-    <span class="mark"></span>
-    <div>
-      <h1>MDE Electives Planner</h1>
-      <div class="sub metawrap">
-        <span id="metaAgo">loading catalog…</span>
-        <button type="button" id="metaInfo" class="infodot" hidden
-                aria-expanded="false" aria-controls="metaDetails"
-                aria-label="About this catalog">i</button>
-        <div id="metaDetails" class="infopop" role="group"
-             aria-label="Catalog details" hidden></div>
-      </div>
-    </div>
+    <span class="mark" aria-hidden="true"></span>
+    <span class="brand-name">MDE Electives Planner</span>
   </div>
-  <div class="topbar-controls">
-    <label>Term<select id="term"></select></label>
-    <label>Travel buffer
-      <select id="buffer">
-        <option value="0">none</option>
-        <option value="10">10 min</option>
-        <option value="15" selected>15 min</option>
-        <option value="30">30 min</option>
-      </select>
-    </label>
-    <button id="fbProfile" class="profilechip" title="Eligibility depends on your background">
-      <span id="fbProfileText">background not set</span>
-    </button>
-    <button id="importBtn" class="primary">Import my classes</button>
-  </div>
-</header>
 
+  <div class="rail-term">
+    <span class="rail-label" id="termLabel">Term</span>
+    <!-- #term is the source of truth for the whole app. With a handful of
+         terms it is drawn as the segmented switch beside it; with more, the
+         select itself shows. -->
+    <div id="termSeg" class="termseg" role="group" aria-labelledby="termLabel" hidden></div>
+    <select id="term" aria-labelledby="termLabel"></select>
+  </div>
+
+  <div class="rail-links">
+    <button type="button" class="ri active" data-view="search" aria-current="page">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <span class="ri-label">Search</span>
+    </button>
+    <button type="button" class="ri" data-view="saved">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>
+      <span class="ri-label">Saved</span>
+      <span id="savedCount" class="pill">0</span>
+    </button>
+
+    <button type="button" id="profileCard" class="pcard" data-view="plan">
+      <span class="pc-top">
+        <span class="avatar" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></span>
+        <span class="pc-text">
+          <b><span class="pc-full">My profile &amp; plan</span><span class="pc-mini">Plan</span></b>
+          <span id="fbProfileText" class="pc-sub">background not set</span>
+        </span>
+      </span>
+      <span id="pcBar" class="pcbar" aria-hidden="true"></span>
+      <span class="pc-foot">
+        <span id="pcCount">Nothing planned yet</span>
+        <span id="pcFlag" class="pcflag" hidden></span>
+      </span>
+      <span id="pcShort" class="pc-short" aria-hidden="true"></span>
+    </button>
+  </div>
+
+  <div class="rail-meta metawrap">
+    <span id="metaAgo">loading catalog…</span>
+    <button type="button" id="metaInfo" class="infodot" hidden
+            aria-expanded="false" aria-controls="metaDetails"
+            aria-label="About this catalog">i</button>
+    <div id="metaDetails" class="infopop" role="group"
+         aria-label="Catalog details" hidden></div>
+  </div>
+</nav>
+
+<div class="app-main">
 <div id="listBanner" class="warn" hidden></div>
 <div id="toast" class="toast" hidden></div>
 
@@ -79,96 +106,125 @@
 
 <main class="layout">
  <div class="main-col">
-  <nav class="tabs">
-    <button class="tab active" data-tab="list">Course search</button>
-    <button class="tab" data-tab="combos">Combinations</button>
-    <button class="tab" data-tab="plan">My plan <span id="planCount" class="pill">0</span></button>
-  </nav>
 
-  <!-- Shared by Course search AND Combinations: both send the same filters to
-       the server, so they must not drift apart. Hidden on the other tabs. -->
-  <div id="filterBar" class="filterbar" hidden>
-    <div class="fb-row">
-      <label class="fb-field grow">Search
-        <input id="q" placeholder="title, code, instructor…">
+  <section id="view-search" class="view active" aria-label="Search">
+    <div class="modeseg" role="group" aria-label="Search for">
+      <button type="button" data-mode="courses" aria-pressed="true">Courses</button>
+      <button type="button" data-mode="combos" aria-pressed="false">Combinations</button>
+    </div>
+
+    <div id="mode-courses" class="mode active">
+      <label class="bigsearch">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input id="q" type="search" autocomplete="off" aria-label="Search courses"
+               placeholder="Search by title, code or instructor">
       </label>
-      <label class="fb-field">Show
-        <select id="requirement"><option value="">All courses</option></select>
-      </label>
-      <label class="fb-field">School
-        <select id="school"><option value="">All schools</option></select>
-      </label>
+      <div class="filters-row">
+        <label class="fsel">Show<select id="requirement"><option value="">All courses</option></select></label>
+        <label class="fsel">School<select id="school"><option value="">All schools</option></select></label>
+        <label class="fchip"><input type="checkbox" id="freeOnly" checked> Fits my schedule</label>
+        <label class="fchip"><input type="checkbox" id="fProjectBased"> Project-based <span class="rule">1a</span></label>
+        <label class="fchip"><input type="checkbox" id="fTechnical"> Technical <span class="rule">2</span></label>
+        <label class="fchip" title="Hides Harvard courses below the 100 level and MIT subjects MIT lists as undergraduate. Courses for undergraduates and graduates stay.">
+          <input type="checkbox" id="hideUndergrad"> Hide undergrad</label>
+        <label class="fchip"><input type="checkbox" id="includeTba"> Include TBA / async</label>
+      </div>
+      <div class="result-head">
+        <span id="resultCount" tabindex="-1">—</span>
+      </div>
+      <div id="tbaNote" class="tbanote" hidden></div>
+      <ul id="results" class="results"></ul>
+      <nav id="resultPager" class="pager numbered" aria-label="Result pages" hidden></nav>
     </div>
-    <div class="fb-row checks">
-      <label class="check"><input type="checkbox" id="freeOnly" checked>
-        Only courses that fit my schedule</label>
-      <label class="check"><input type="checkbox" id="fProjectBased">
-        Project-based only <span class="rule">rule 1a</span></label>
-      <label class="check"><input type="checkbox" id="fTechnical">
-        Technical only <span class="rule">rule 2</span></label>
-      <label class="check" title="Hides Harvard courses below the 100 level and MIT subjects MIT lists as undergraduate. Courses for undergraduates and graduates stay.">
-        <input type="checkbox" id="hideUndergrad"> Hide undergrad</label>
-      <label class="check"><input type="checkbox" id="includeTba">
-        Include TBA / async</label>
-    </div>
-  </div>
 
-  <div id="tab-list" class="tabpanel active">
-    <div class="result-head">
-      <span id="resultCount">—</span>
-      <button id="loadMore" class="ghost" hidden>Load more</button>
-    </div>
-    <div id="tbaNote" class="tbanote" hidden></div>
-    <ul id="results" class="results"></ul>
-  </div>
+    <div id="mode-combos" class="mode">
+      <div class="combo-controls">
+        <label>Electives to fill<select id="pick"></select></label>
+        <button id="findCombos" class="primary">Find combinations</button>
+      </div>
+      <p class="hint">Every way to fill these slots that fits around your locked
+        classes and doesn't collide with itself. Each slot filters independently —
+        "a project-based GSD course <b>and</b> a technical SEAS course" is two
+        different searches, not one.</p>
 
-  <div id="tab-combos" class="tabpanel">
-    <div class="combo-controls">
-      <label>Electives to fill<select id="pick"></select></label>
-      <button id="findCombos" class="primary">Find combinations</button>
-    </div>
-    <p class="hint">Every way to fill these slots that fits around your locked
-      classes and doesn't collide with itself. Each slot filters independently —
-      "a project-based GSD course <b>and</b> a technical SEAS course" is two
-      different searches, not one.</p>
+      <div id="slotCards" class="slotcards"></div>
 
-    <div id="slotCards" class="slotcards"></div>
-
-    <div id="comboSummary" class="hint" hidden></div>
-    <div id="combos"></div>
-    <div id="comboPager" class="pager" hidden>
-      <button id="comboPrev" class="ghost">← Previous</button>
-      <span id="comboRange"></span>
-      <button id="comboNext" class="ghost">Next →</button>
+      <div id="comboSummary" class="hint" hidden></div>
+      <div id="combos"></div>
+      <div id="comboPager" class="pager" hidden>
+        <button id="comboPrev" class="ghost">← Previous</button>
+        <span id="comboRange"></span>
+        <button id="comboNext" class="ghost">Next →</button>
+      </div>
     </div>
-  </div>
+  </section>
 
-  <div id="tab-plan" class="tabpanel">
-    <div class="sechead">
-      <h3 class="sec">My background</h3>
-      <button id="editProfile" class="ghost tiny">Edit</button>
+  <section id="view-saved" class="view" aria-labelledby="savedTitle">
+    <div class="viewhead">
+      <h1 id="savedTitle" class="vh-title">Saved for later</h1>
+      <p class="hint">Courses you're keeping an eye on. They stay off your
+        calendar and out of the policy check until you add them to your plan,
+        and clash warnings still show against your schedule. Saved only in this
+        browser, like your plan.</p>
     </div>
-    <div id="profileSummary" class="bgstrip"></div>
+    <div id="savedMissing" class="tbanote" hidden></div>
+    <ul id="savedList" class="results"></ul>
+  </section>
+
+  <section id="view-plan" class="view" aria-labelledby="planTitle">
+    <div class="viewhead">
+      <h1 id="planTitle" class="vh-title">My profile &amp; plan</h1>
+      <p class="hint">Your background, enrolled classes and plan. All of it stays
+        in this browser: there is no account.</p>
+    </div>
+
     <div id="seasonWarn" class="seasonwarn" hidden>
       <span id="seasonWarnText"></span>
       <button id="seasonFix" class="ghost tiny"></button>
     </div>
-    
-    <div id="planReport"></div>
-    <h3 class="sec">Courses in my plan</h3>
-    <ul id="planList" class="results"></ul>
 
-    <h3 class="sec">My data</h3>
-    <p class="hint">Your plan lives only in this browser. There is no account,
-      so use a backup file to move it to another computer.</p>
-    <div class="datarow">
-      <button id="exportBtn" class="ghost tiny">Save backup</button>
-      <label class="ghost tiny filelabel">Load backup
-        <input type="file" id="importFile" accept="application/json,.json" hidden>
-      </label>
-      <button id="resetBtn" class="ghost tiny danger">Clear</button>
+    <div class="panel">
+      <div class="sechead">
+        <h3 class="sec">My background</h3>
+        <button id="editProfile" class="ghost tiny">Edit</button>
+      </div>
+      <div id="profileSummary" class="bgstrip"></div>
     </div>
-  </div>
+
+    <h3 class="sec">Plan check</h3>
+    <div id="planReport"></div>
+
+    <div class="panel">
+      <div class="sechead">
+        <h3 class="sec">Courses in my plan</h3>
+        <button type="button" class="ghost tiny" data-goto="saved">Saved for later</button>
+      </div>
+      <ul id="planList" class="results"></ul>
+    </div>
+
+    <div class="panelrow">
+      <div class="panel">
+        <h3 class="sec">Enrolled classes</h3>
+        <p id="enrolledSummary" class="hint"></p>
+        <div class="datarow">
+          <button id="importBtn" class="primary tiny">Import my classes</button>
+          <button id="addBlockBtn" class="ghost tiny">+ Add a block</button>
+        </div>
+      </div>
+      <div class="panel">
+        <h3 class="sec">My data</h3>
+        <p class="hint">There is no account, so use a backup file to move your
+          plan to another computer.</p>
+        <div class="datarow">
+          <button id="exportBtn" class="ghost tiny">Save backup</button>
+          <label class="ghost tiny filelabel">Load backup
+            <input type="file" id="importFile" accept="application/json,.json" hidden>
+          </label>
+          <button id="resetBtn" class="ghost tiny danger">Clear</button>
+        </div>
+      </div>
+    </div>
+  </section>
  </div><!-- /.main-col -->
 
  <!-- Always-visible companion pane on wide screens; a slide-out drawer below
@@ -177,9 +233,17 @@
  <aside id="schedulePane" class="schedpane" aria-label="My schedule">
    <div class="sp-head">
      <h2>My schedule</h2>
-     <p class="hint">Click a slot to add · <b>×</b> to remove</p>
+     <label class="sp-buffer">Travel buffer
+       <select id="buffer">
+         <option value="0">none</option>
+         <option value="10">10 min</option>
+         <option value="15" selected>15 min</option>
+         <option value="30">30 min</option>
+       </select>
+     </label>
      <button id="scheduleClose" class="ghost tiny sp-close" aria-label="Close schedule">✕</button>
    </div>
+   <p class="hint sp-hint">Click a slot to add · <b>×</b> to remove</p>
    <div class="grid-wrap">
      <div id="weekGrid" class="week-grid"></div>
      <button id="gridAddBlock" class="fab" title="Add a block by hand">+ Block</button>
@@ -198,8 +262,10 @@
    </details>
  </aside>
 </main>
+</div><!-- /.app-main -->
+</div><!-- /.app -->
 
-<!-- Narrow screens only: the calendar is one tap away from every tab. -->
+<!-- Narrow screens only: the calendar is one tap away from every view. -->
 <button id="scheduleToggle" class="schedfab" aria-expanded="false"
         aria-controls="schedulePane">
   <span>My schedule</span><span id="scheduleCount" class="schedcount">0</span>

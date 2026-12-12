@@ -27,7 +27,7 @@ There are no accounts, and the server stores nothing about anyone.
 | | Lives on the server | Lives in your browser |
 |---|---|---|
 | Course catalog, policy engine, conflict math | ✅ read-only, same for everyone | |
-| Your background, locked schedule, working plan | | ✅ `localStorage`, sent per request |
+| Your background, locked schedule, working plan, saved courses | | ✅ `localStorage`, sent per request |
 
 The catalog needs the server: eligibility and conflict detection run against all
 7,600 sections, and that's too much to ship to a phone. Personal state doesn't —
@@ -118,6 +118,26 @@ A term that is ingested once and never refreshed will quietly drift out of date.
 ```
 
 Open http://localhost:8000. To deploy it publicly, see **[DEPLOY.md](DEPLOY.md)**.
+
+### The layout
+
+Three columns: a menu rail, the main view, and your week calendar.
+
+- **The rail** holds the term switch, **Search**, **Saved**, and a
+  **My profile & plan** card showing how many of the 9 electives the plan
+  check counts and how many issues it found.
+- **Search** is where the app opens. A **Courses | Combinations** toggle
+  switches between finding single courses (search box, requirement and school
+  menus, and filter chips) and filling every elective slot at once.
+- **My profile & plan** holds everything about you: your background, the plan
+  check, the courses in your plan, your imported classes, and backups.
+- **The calendar** stays beside every view. Its header has the travel buffer.
+
+The rail changes with the window. It is full width when the calendar is a
+slide-out drawer (below 1380px) and on very wide screens (1800px and up). In
+between, while the calendar shares the screen, it shrinks to icons with labels:
+at the app's 1.2 zoom a full rail would leave search about 350px wide on a
+1440px laptop. On phones it becomes a top bar with the three views as tabs.
 
 ## 3. Import your enrolled classes
 
@@ -548,7 +568,7 @@ already saved with a course link keep working.
 
 ## Is each source actually fresh?
 
-"Catalog updated 10 minutes ago" in the header refers to the **my.harvard crawl
+"Catalog updated 10 minutes ago" at the foot of the menu rail refers to the **my.harvard crawl
 only**. That became misleading once two independent, third-party-dependent
 passes were added, because the refresh deliberately lets an enrichment pass fail
 *without* failing the run — a feed being down must not discard a finished
@@ -619,6 +639,7 @@ manually from the Actions tab with `max_pages: 5` for a smoke test.
 | `POST /api/search` | Catalog search, annotated with conflicts **and** policy eligibility |
 | `POST /api/combinations` | Every valid set of N electives that fits |
 | `POST /api/plan` | Hydrates the plan and runs the full policy check, in one call |
+| `POST /api/courses` | Course cards for a list of keys (the saved list), annotated like search results |
 | `POST /api/schedule/resolve` | Joins imported calendar entries to catalog rows |
 | `POST /api/schedule/block` | Validates and shapes a custom block (obligation or outside course) |
 | `POST /api/course/{key}` | One course, evaluated against a profile |
@@ -653,8 +674,26 @@ live in the locked set, not the plan set).
 Adding or removing a plan course re-fetches the visible results, so every other
 row's badge updates on the click — no refresh. Re-rendering from the cached
 result set would leave stale badges, since plan membership changes the
-annotation on *other* courses, not just the one you clicked. The refresh keeps
-your scroll depth: if you'd hit "Load more" three times, all of it comes back.
+annotation on *other* courses, not just the one you clicked. The refresh stays
+on the page you are looking at. Results come 50 to a page; if the page you were
+on no longer exists (with "Fits my schedule" on, adding a course can push
+others out of the results), it moves to the new last page.
+
+### Saved for later
+
+A third, lighter list: courses you want to keep track of but aren't ready to
+plan around. **☆ Save** on any course card puts it under **Saved** in the menu, and
+the card then reads **★ Saved**. Saved courses are not on the calendar and not
+in the policy check. Their cards still show clashes with your schedule and
+overlaps with your plan, so you can see what each one would collide with
+before you move it into the plan.
+
+The list is per term and newest first, and it lives in `localStorage` with
+everything else (`terms[term].saved`), so it goes into backups too. A course
+can be saved and in the plan at once; the two lists are independent. Saved
+keys are turned into cards by `POST /api/courses` with the same plan-key
+lookup, so a saved provisional MIT listing follows my.harvard's row once
+Harvard posts it. The list holds up to 200 courses.
 
 ### What the `requirement` filter means
 

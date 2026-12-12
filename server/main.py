@@ -34,6 +34,7 @@ import sqlite3
 import sys
 import zipfile
 from pathlib import Path
+from typing import NamedTuple
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -157,6 +158,7 @@ class LockedIn(BaseModel):
 
 MAX_LOCKED = 60
 MAX_PLAN = 40
+MAX_SAVED = 200     # the saved list is a wishlist, so it runs longer than a plan
 
 
 class PersonalIn(BaseModel):
@@ -463,16 +465,17 @@ def meta():
     }
 
 
-@app.post("/api/search")
-def search(inp: SearchIn):
-    conn = db()
-    profile = inp.profile.to_profile()
-    xl = crosslists(conn, inp.term)
-    courses = _course_rows(conn, inp.term,
-                           {"q": inp.q, "school": inp.school, "subject": inp.subject})
-    _attach_meetings(conn, courses)
+class _Context(NamedTuple):
+    """The student's schedule, as every course card is annotated against it."""
     # Paired with course_key so a course can be excluded from its own conflict
     # check; "" never matches a real catalog key.
+    locked: list[tuple[str, Block]]
+    locked_keys: set[str]
+    plan_blocks: list[tuple[str, Block]]
+
+
+def _schedule_context(conn, inp: "SearchIn | CoursesIn") -> _Context:
+    term = inp.term   # every request that builds one carries a term
     locked = [(l.course_key, l.to_block()) for l in inp.locked]
     locked_keys = {l.course_key for l in inp.locked if l.course_key}
 
@@ -481,12 +484,48 @@ def search(inp: SearchIn):
     # course, since the whole point is comparing alternatives against each other.
     # Enrolled courses are excluded here -- they already live in `locked`.
     plan_blocks: list[tuple[str, Block]] = []
-    for pc in _plan_courses(conn, inp.term, inp.plan):
+    for pc in _plan_courses(conn, term, inp.plan):
         if pc["key"] in locked_keys:
             continue
         label = f"{pc['subject']} {pc['catalog']}".strip() or pc["code"]
         for b in _blocks(pc["meetings"], label):
             plan_blocks.append((pc["key"], b))
+    return _Context(locked, locked_keys, plan_blocks)
+
+
+def _annotate(c: dict, el, ctx: _Context, buffer_min: int) -> None:
+    """Give a course card its policy verdict and its clashes with `ctx`."""
+    blocks = _blocks(c["meetings"], c["title"])
+    # Exclude the course's own schedule entry, or an enrolled course would
+    # report itself as a clash -- and with "only courses that fit" on (the
+    # UI default) would then hide itself from its own search results.
+    own = [b for k, b in ctx.locked if k != c["key"]]
+    hits = conflicts_with(blocks, own, buffer_min) if own else []
+    c["conflicts"] = [h.label for h in hits]
+    c["fits"] = not hits
+    c["enrolled"] = c["key"] in ctx.locked_keys
+    c["policy"] = el.to_dict()
+
+    # Annotate-only: never used to filter.
+    others = [b for k, b in ctx.plan_blocks if k != c["key"]]
+    phits = conflicts_with(blocks, others, buffer_min) if others else []
+    seen_labels: list[str] = []
+    for h in phits:
+        if h.label not in seen_labels:
+            seen_labels.append(h.label)
+    c["plan_conflicts"] = seen_labels
+    c["in_plan"] = any(k == c["key"] for k, _ in ctx.plan_blocks)
+
+
+@app.post("/api/search")
+def search(inp: SearchIn):
+    conn = db()
+    profile = inp.profile.to_profile()
+    xl = crosslists(conn, inp.term)
+    courses = _course_rows(conn, inp.term,
+                           {"q": inp.q, "school": inp.school, "subject": inp.subject})
+    _attach_meetings(conn, courses)
+    ctx = _schedule_context(conn, inp)
 
     results = []
     # Courses hidden ONLY because they have no published meeting time. Counted
@@ -509,28 +548,8 @@ def search(inp: SearchIn):
             hidden_tba += 1
             continue
 
-        blocks = _blocks(c["meetings"], c["title"])
-        # Exclude the course's own schedule entry, or an enrolled course would
-        # report itself as a clash -- and with "only courses that fit" on (the
-        # UI default) would then hide itself from its own search results.
-        own = [b for k, b in locked if k != c["key"]]
-        hits = conflicts_with(blocks, own, inp.buffer_min) if own else []
-        c["conflicts"] = [h.label for h in hits]
-        c["fits"] = not hits
-        c["enrolled"] = c["key"] in locked_keys
-        c["policy"] = el.to_dict()
-
-        # Annotate-only: never used to filter.
-        others = [b for k, b in plan_blocks if k != c["key"]]
-        phits = conflicts_with(blocks, others, inp.buffer_min) if others else []
-        seen_labels: list[str] = []
-        for h in phits:
-            if h.label not in seen_labels:
-                seen_labels.append(h.label)
-        c["plan_conflicts"] = seen_labels
-        c["in_plan"] = any(k == c["key"] for k, _ in plan_blocks)
-
-        if inp.free_only and hits:
+        _annotate(c, el, ctx, inp.buffer_min)
+        if inp.free_only and c["conflicts"]:
             continue
         results.append(c)
 
@@ -565,6 +584,38 @@ def course_detail(key: str, inp: CourseIn):
     ).fetchall()]
     conn.close()
     return c
+
+
+class CoursesIn(PersonalIn):
+    term: str = DEFAULT_TERM
+    keys: list[str] = Field(default_factory=list, max_length=MAX_SAVED)
+    buffer_min: int = Field(0, ge=0, le=120)
+
+
+@app.post("/api/courses")
+def course_cards(inp: CoursesIn):
+    """Course cards for the given keys, in the order given: the saved list.
+
+    The same shape and annotations as search results -- policy verdict, clashes
+    with the locked schedule, overlaps with the plan -- so the UI renders them
+    through the same card. Nothing is stored: the keys live in the browser.
+
+    Keys go through the plan's lookup, so a saved provisional MIT listing
+    resolves to my.harvard's row once Harvard posts it, flagged with
+    `replaces` for the browser to rewrite its saved key. A key the catalog no
+    longer has is simply absent from `items`.
+    """
+    conn = db()
+    profile = inp.profile.to_profile()
+    xl = crosslists(conn, inp.term)
+    ctx = _schedule_context(conn, inp)
+    items = _plan_courses(conn, inp.term, inp.keys)
+    for c in items:
+        _annotate(c, POLICY.evaluate(c, profile, xl.get(c["key"])), ctx, inp.buffer_min)
+    conn.close()
+    order = {k: i for i, k in enumerate(inp.keys)}
+    items.sort(key=lambda c: order.get(c.get("replaces") or c["key"], len(order)))
+    return {"items": items}
 
 
 @app.get("/api/changes")

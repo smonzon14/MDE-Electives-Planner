@@ -4,10 +4,12 @@
 // accounts, no `user_key`, no schedules. Everything personal lives here and is
 // sent with each request. See the module docstring in server/main.py for why.
 //
-// Three things are stored:
+// Four things are stored:
 //   profile   the student's background (drives every eligibility verdict)
 //   locked    hard commitments -- imported classes and hand-added blocks
 //   plan      course keys being weighed up, per term
+//   saved     course keys kept for later, per term: a wishlist that is not on
+//             the calendar and not in the policy check until moved to the plan
 //
 // The trade-off is no cross-device sync, so export()/import() exist to move
 // state between browsers deliberately rather than through an account.
@@ -18,7 +20,7 @@ const EMPTY = () => ({
   version: 1,
   profile: null,
   settings: { buffer_min: 15, term: "" },
-  terms: {},          // term -> { locked: [...], plan: [keys] }
+  terms: {},          // term -> { locked: [...], plan: [keys], saved: [keys] }
 });
 
 // A private window, or a browser set to block site data, throws on access
@@ -75,6 +77,8 @@ function migrate(d) {
     out.terms[t] = {
       locked: Array.isArray(bucket.locked) ? bucket.locked : [],
       plan: Array.isArray(bucket.plan) ? bucket.plan : [],
+      // Absent in anything stored before the saved list existed.
+      saved: Array.isArray(bucket.saved) ? bucket.saved : [],
     };
   }
   out.version = 1;
@@ -87,7 +91,7 @@ function persist() {
 
 function bucket(term) {
   const d = data();
-  if (!d.terms[term]) d.terms[term] = { locked: [], plan: [] };
+  if (!d.terms[term]) d.terms[term] = { locked: [], plan: [], saved: [] };
   return d.terms[term];
 }
 
@@ -247,6 +251,39 @@ export const Store = {
     persist();
   },
 
+  // --------------------------------------------------------------- saved ---
+  //
+  // Independent of the plan: a course can be saved, in the plan, both, or
+  // neither. Saving never adds anything to the calendar or the policy check.
+
+  saved(term) {
+    return bucket(term).saved;
+  },
+
+  isSaved(term, key) {
+    return bucket(term).saved.includes(key);
+  },
+
+  /** Add or remove `key`; returns true if it is now saved. Newest first. */
+  setSaved(term, key, on) {
+    const b = bucket(term);
+    const i = b.saved.indexOf(key);
+    if (on && i < 0) b.saved.unshift(key);
+    else if (!on && i >= 0) b.saved.splice(i, 1);
+    persist();
+    return on;
+  },
+
+  /** As replacePlanKey: follow a provisional MIT listing to Harvard's row. */
+  replaceSavedKey(term, oldKey, newKey) {
+    const b = bucket(term);
+    const i = b.saved.indexOf(oldKey);
+    if (i < 0 || oldKey === newKey) return;
+    if (b.saved.includes(newKey)) b.saved.splice(i, 1);
+    else b.saved[i] = newKey;
+    persist();
+  },
+
   // ------------------------------------------------------ export / import ---
   //
   // The account-free substitute for sync: a plain JSON file the student moves
@@ -273,6 +310,7 @@ export const Store = {
       terms,
       locked: terms.reduce((n, t) => n + cache.terms[t].locked.length, 0),
       plan: terms.reduce((n, t) => n + cache.terms[t].plan.length, 0),
+      saved: terms.reduce((n, t) => n + cache.terms[t].saved.length, 0),
     };
   },
 
@@ -285,6 +323,6 @@ export const Store = {
     const d = data();
     if (d.profile) return false;
     return Object.values(d.terms).every(
-      (b) => !b.locked.length && !b.plan.length);
+      (b) => !b.locked.length && !b.plan.length && !b.saved.length);
   },
 };
