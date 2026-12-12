@@ -160,7 +160,8 @@ jobs:
             # ~1,200 of them. Until my.harvard posts a term's MIT listings at
             # all, it lists MIT's own schedule as provisional rows instead,
             # replaced by Harvard's the first run after they appear. It also
-            # records each listing's MIT level, for the "Hide undergrad" filter.
+            # records each listing's MIT level (for the "Hide undergrad" filter)
+            # and instructors, which my.harvard does not list for MIT either.
             python -m ingest.mit_times --term "$term" \
               || echo "::warning::mit_times failed for $term -- shipping without MIT times/rooms."
 

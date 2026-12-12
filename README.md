@@ -431,6 +431,17 @@ of the ~200 such pairs in Spring 2027.
 | MIT undergraduate — hidden by the filter | 872 | 916 |
 | not in MIT's listing | 18 | 19 |
 
+### MIT instructors
+
+my.harvard names no instructor for any of its MIT listings. The Registrar's
+listing does, so the pass fills them in: **1,771 of 2,009** Fall 2026 listings
+and **1,838 of 2,121** Spring 2027. They show on the course card and are
+searchable like any Harvard instructor. Where MIT names different people per
+term ("Fall: J. Knox-Hayes / Spring: A. Cabral") only the requested term's are
+used. Placeholders ("Staff", "WHOI Staff") and contacts rather than teachers
+("Consult: K. Scott", "Information: J. Scheib") are left out. Where MIT names
+no one, the listing keeps whatever my.harvard gave it.
+
 Some MIT entries **stack** several numbers on one entry: "15.S20-15.S26" opens
 with seven anchors and gives each number its own schedule line. The parser
 used to give every number but the last an empty entry, so their level was
@@ -727,7 +738,7 @@ ingest/crawl.py         paginated catalog crawler
 ingest/crosslist.py     cross-listing detection
 ingest/dates.py         meeting date-range backfill (partial terms)
 ingest/hbs_notes.py     HBS MBA cross-registrant auditor policy
-ingest/mit_times.py     MIT meeting times and levels from the MIT Registrar's listing
+ingest/mit_times.py     MIT times, rooms, levels and instructors from the MIT Registrar
 ingest/approved.py      parses the two .xlsx lists -> approved_lists.yaml
 ingest/db.py            SQLite schema, upsert, change log, read-only open
 ingest/seal.py          makes a deploy-ready read-only DB artifact

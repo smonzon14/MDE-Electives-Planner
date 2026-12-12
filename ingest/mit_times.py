@@ -19,6 +19,11 @@ badge shows and the search's "Hide undergrad" filter reads. A class MIT teaches
 at both levels is two subjects, an undergraduate one that "meets with" a
 graduate one, so the filter keeps its graduate number.
 
+**Instructors.** my.harvard names no instructor for any MIT course either. The
+listing does, per term where they differ ("Fall: ... Spring: ..."), so each
+of Harvard's MIT listings gets the requested term's names. Placeholders
+("Staff", "WHOI Staff") and contacts ("Consult: K. Scott") are left out.
+
 Why the Registrar and not Hydrant: this used to read Hydrant's `latest.json`
 (the student-run planner's one-file export). That had two structural problems.
 It only ever carried MIT's CURRENT term, so the upcoming term -- the one
@@ -315,9 +320,25 @@ def subject_details(block: str, season: str) -> tuple[str, str, list[str]]:
         seasoned = [names for s, names in pairs if s == season]
         chosen = seasoned or [names for s, names in pairs if not s]
         for names in chosen:
-            instructors += [n.strip() for n in htmllib.unescape(names).split(",")
-                            if n.strip() and n.strip() != "Staff"]
+            # "J.P. How (Consult with M. Stuppard)": the note is a contact.
+            instructors += [re.sub(r"\s+", " ", re.sub(r"\(\s*consult[^)]*\)", "", n,
+                                                       flags=re.I)).strip()
+                            for n in htmllib.unescape(names).split(",")
+                            if _is_instructor(n)]
     return title, description, list(dict.fromkeys(instructors))
+
+
+def _is_instructor(name: str) -> bool:
+    """Does this entry of MIT's instructor line name someone who teaches?
+
+    The line also holds placeholders -- "Staff", "staff", "WHOI Staff", "Consult
+    Staff" -- and contacts rather than teachers: "Consult: K. Scott",
+    "Information: J. Scheib". Showing a contact as the professor would mislead,
+    so both are left out. ("G. Staffilani" is a name.)
+    """
+    name = name.strip()
+    return bool(name) and not re.search(r"\bstaff$", name, re.I) \
+        and not re.match(r"(?:consult|information)\b", name, re.I)
 
 
 @dataclass(frozen=True)
@@ -497,7 +518,8 @@ def _write_meetings(conn, key: str, pattern, room: str) -> int:
 
 def time_harvard_listings(conn, term: str, rows, lookup: dict[str, str], year: int,
                           term_start: str | None, term_end: str | None) -> dict:
-    """Give my.harvard's own MIT listings their Registrar times and levels."""
+    """Give my.harvard's own MIT listings their Registrar times, levels and
+    instructors."""
     # Clear this pass's own earlier output for the term first, so a subject MIT
     # has since cancelled, or given a second alternative time, loses its stale
     # meeting instead of keeping it until the next full crawl happens to
@@ -507,8 +529,9 @@ def time_harvard_listings(conn, term: str, rows, lookup: dict[str, str], year: i
            (SELECT key FROM courses WHERE term = ? AND school = 'NONH' AND subject = 'MIT')""",
         (term,),
     )
-    matched = timed = ambiguous = unmatched = roomed = meetings_written = 0
+    matched = timed = ambiguous = unmatched = roomed = meetings_written = taught = 0
     levels = {GRADUATE: 0, UNDERGRAD: 0, None: 0}
+    season = term.split()[1]
     for r in rows:
         # my.harvard renders the MIT number as the code with an "MIT" prefix:
         # "MIT1.000" is the Registrar's "1.000".
@@ -523,6 +546,17 @@ def time_harvard_listings(conn, term: str, rows, lookup: dict[str, str], year: i
             unmatched += 1
             continue
         matched += 1
+        # my.harvard lists no instructor for any MIT course; MIT's listing
+        # names them, per term where it differs ("Fall: ... Spring: ...").
+        # Only written when MIT names someone; otherwise the listing keeps
+        # whatever my.harvard gave it. The crawl rewrites this column from
+        # my.harvard every run, and this pass runs after it, so nothing goes
+        # stale.
+        _, _, instructors = subject_details(block, season)
+        if instructors:
+            conn.execute("UPDATE courses SET instructors = ? WHERE key = ?",
+                         (json.dumps(instructors), r["key"]))
+            taught += 1
         found = lecture_pattern(lecture_sections(block, year, term_start, term_end))
         if found is None:
             ambiguous += 1
@@ -534,12 +568,12 @@ def time_harvard_listings(conn, term: str, rows, lookup: dict[str, str], year: i
           f"({meetings_written} meetings, {roomed} with a room)  "
           f"no-single-pattern={ambiguous}  unmatched={unmatched}")
     print(f"      levels: graduate={levels[GRADUATE]}  undergrad={levels[UNDERGRAD]}  "
-          f"unknown={levels[None]}")
+          f"unknown={levels[None]}  with instructors={taught}")
     return {"listings": len(rows), "matched": matched, "timed": timed,
             "ambiguous": ambiguous, "unmatched": unmatched,
             "meetings": meetings_written, "roomed": roomed,
             "graduate": levels[GRADUATE], "undergrad": levels[UNDERGRAD],
-            "level_unknown": levels[None]}
+            "level_unknown": levels[None], "taught": taught}
 
 
 def publish_provisional(conn, term: str, subjects: dict[str, tuple[str, str]], base: str,
@@ -678,9 +712,10 @@ def backfill(term: str = DEFAULT_TERM, delay: float = REQUEST_DELAY_SEC) -> dict
             for alias in joint_numbers(block):
                 lookup.setdefault(alias, block)
         stats = time_harvard_listings(conn, term, rows, lookup, year, term_start, term_end)
-        detail = (f"{stats['timed']} timed, {stats['roomed']} with a room; levels for "
-                  f"{stats['graduate']} graduate and {stats['undergrad']} undergraduate "
-                  f"subjects; from the MIT Registrar's {term} subject listing")
+        detail = (f"{stats['timed']} timed, {stats['roomed']} with a room, "
+                  f"{stats['taught']} with instructors; levels for {stats['graduate']} "
+                  f"graduate and {stats['undergrad']} undergraduate subjects; from the "
+                  f"MIT Registrar's {term} subject listing")
         if dropped:
             detail += f"; replaced {dropped} provisional listing(s)"
         courses = stats["timed"]
