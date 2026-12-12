@@ -84,6 +84,14 @@ const codeLabel = (c) => {
     ? `${subject} ${code.slice(subject.length)}` : (code || `${subject} ${catalog}`);
 };
 
+// my.harvard files MIT cross-registration under school "NONH" (non-Harvard),
+// and the API keeps that code -- the policy, filters and saved blocks all use
+// it. Only what a student reads says "MIT".
+const SCHOOL_LABELS = { NONH: "MIT" };
+const schoolLabel = (s) => SCHOOL_LABELS[s] || s;
+const schoolOption = (s, selected = false) =>
+  `<option value="${esc(s)}" ${selected ? "selected" : ""}>${esc(schoolLabel(s))}</option>`;
+
 const extLink = (c, label, cls = "") => {
   const u = courseUrl(c);
   return u
@@ -187,7 +195,7 @@ async function boot() {
   $("#buffer").value = String(Store.getSetting("buffer_min", 15));
 
   $("#school").innerHTML = `<option value="">All schools</option>` +
-    state.meta.schools.map((s) => `<option>${esc(s)}</option>`).join("");
+    state.meta.schools.map((s) => schoolOption(s)).join("");
 
   $("#requirement").innerHTML = requirementOptions();
 
@@ -526,6 +534,7 @@ function searchBody(extra = {}) {
     free_only: $("#freeOnly").checked,
     project_based: $("#fProjectBased").checked,
     technical: $("#fTechnical").checked,
+    hide_undergrad: $("#hideUndergrad").checked,
     include_tba: $("#includeTba").checked, buffer_min: buffer(),
     ...extra,
   };
@@ -708,7 +717,7 @@ function courseCard(c, inPlan) {
       <div class="r-head">${extLink(c, esc(codeLabel(c)), "r-code")}
         ${extLink(c, esc(c.title), "r-title")}</div>
       <div class="r-meta">
-        ${esc(times)} · ${esc(c.school || "—")} · ${esc(c.session || "")}
+        ${esc(times)} · ${esc(schoolLabel(c.school) || "—")} · ${esc(c.session || "")}
         ${c.instructors.length ? " · " + esc(c.instructors.join(", ")) : ""}
       </div>
       <div class="r-foot">
@@ -1208,9 +1217,12 @@ function renderLockedOverflow(items) {
 
 // ---------------------------------------------------------- combinations ---
 
+const HIDE_UNDERGRAD_NOTE = "Hides Harvard courses below the 100 level and MIT subjects " +
+  "MIT lists as undergraduate. Courses for undergraduates and graduates stay.";
+
 const SLOT_DEFAULT = () => ({
   q: "", school: "", requirement: "",
-  project_based: false, technical: false,
+  project_based: false, technical: false, hide_undergrad: false,
 });
 
 function slotCount() {
@@ -1233,8 +1245,7 @@ function renderSlotCards(poolSizes = null) {
   syncSlots();
   const reqOptions = (sel) => requirementOptions(sel);
   const schoolOptions = (sel) => `<option value="">All schools</option>` +
-    state.meta.schools.map((x) =>
-      `<option ${x === sel ? "selected" : ""}>${esc(x)}</option>`).join("");
+    state.meta.schools.map((x) => schoolOption(x, x === sel)).join("");
 
   $("#slotCards").innerHTML = state.slots.map((sl, i) => `
     <div class="slotcard">
@@ -1255,6 +1266,9 @@ function renderSlotCards(poolSizes = null) {
         ${sl.project_based ? "checked" : ""}> Project-based <span class="rule">1a</span></label>
       <label class="check"><input type="checkbox" data-slot="${i}" data-f="technical"
         ${sl.technical ? "checked" : ""}> Technical <span class="rule">2</span></label>
+      <label class="check" title="${esc(HIDE_UNDERGRAD_NOTE)}"><input type="checkbox"
+        data-slot="${i}" data-f="hide_undergrad" ${sl.hide_undergrad ? "checked" : ""}>
+        Hide undergrad</label>
     </div>`).join("");
 
   $$("#slotCards [data-slot]").forEach((el) => {
@@ -1648,7 +1662,7 @@ let t;
 const debounced = () => { clearTimeout(t); t = setTimeout(search, 220); };
 $("#q").addEventListener("input", debounced);
 ["#school", "#requirement", "#freeOnly", "#fProjectBased",
- "#fTechnical", "#includeTba"]
+ "#fTechnical", "#hideUndergrad", "#includeTba"]
   .forEach((s) => $(s).addEventListener("change", () => search()));
 $("#buffer").addEventListener("change", async () => {
   Store.setSetting("buffer_min", buffer());

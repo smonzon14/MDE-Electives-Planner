@@ -400,6 +400,47 @@ saved a provisional course is not lost: `/api/plan` resolves the old key to
 Harvard's row by any of its numbers and returns `replaces`, and the browser
 rewrites its saved key (`Store.replacePlanKey`).
 
+### MIT levels, and the "Hide undergrad" filter
+
+Every subject in the Registrar's listing carries exactly one level icon,
+`Graduate` or `Undergrad`; no subject had both, and the numbers of a joint
+subject never disagreed. The pass stores it per listing in `courses.mit_level`
+(`G` / `U`; NULL when MIT's listing doesn't have the subject). The course card's
+level badge shows it ("Graduate" / "Undergrad", instead of "Cross-reg").
+
+Undergraduate courses are shown by default: a graduate student can still
+cross-register for one. **Hide undergrad**, in the search filters and in each
+combination slot (`hide_undergrad=true` on `/api/search` and
+`/api/combinations` slots), leaves out undergraduate courses at both schools
+(`Policy.is_undergrad`):
+
+- **MIT:** subjects MIT marks `Undergrad`.
+- **Harvard:** the FAS band below the 100 level.
+
+Courses "For Undergraduates and Graduates" stay, and so does any course whose
+level is unknown: the filter hides only what is known to be undergraduate. A
+class MIT teaches at both levels is listed twice, as an undergraduate subject
+that "meets with" a graduate one (`6.7120` U / `6.7121` G), so the filter keeps
+its graduate number. my.harvard lists that graduate number too for all but 4
+of the ~200 such pairs in Spring 2027.
+
+| | 2026 Fall | 2027 Spring |
+|---|---:|---:|
+| my.harvard MIT listings | 2,009 | 2,118 |
+| MIT graduate | 1,119 | 1,183 |
+| MIT undergraduate — hidden by the filter | 872 | 916 |
+| not in MIT's listing | 18 | 19 |
+
+Some MIT entries **stack** several numbers on one entry: "15.S20-15.S26" opens
+with seven anchors and gives each number its own schedule line. The parser
+used to give every number but the last an empty entry, so their level was
+unknown (58 Spring 2027 listings). It also gave the last number every line's
+time. Now each number gets the shared title, level and description, plus
+only its own schedule line. That timed 23 more Spring 2027 listings and
+untimed one (`15.S26`), which had been taking `15.S23`'s time. Where the copy
+repeats once per number, each headed by its own, a number takes the copy
+headed by it.
+
 | | 2026 Fall |
 |---|---:|
 | my.harvard MIT listings | 1,995 |
@@ -470,11 +511,17 @@ results. `codeLabel()` in `public/app.js` falls back to splitting `code` wheneve
 `subject + catalog !== code`. That condition holds for **0 of 1,987** NONH rows
 and for **every** row of every other school, so nothing else changed.
 
+The school itself is shown as **MIT**, not NONH, in the school filters and on
+course cards (`schoolLabel()` in `public/app.js`). Only the label changes: the
+API, the policy (`outside_harvard_schools: [NONH]`), the filters and saved
+blocks all keep my.harvard's code.
+
 > **MIT numbering is not a level.** `1.000` parses as level 1, which the FAS
 > guide would read as a sub-100 course and rule 3 would discard. NONH is
-> therefore excluded from the FAS level bands entirely. Rule 5 still requires
-> graduate standing, so outside courses always report **"verify"** — you confirm
-> the level yourself.
+> therefore excluded from the FAS level bands entirely. The level comes from
+> MIT's own listing instead (see "MIT levels"), and the badge shows it, but the
+> policy engine does not use it: rule 5 still reports **"verify"** for every
+> outside course.
 
 ### Custom blocks
 
@@ -575,7 +622,7 @@ POST: there is no `user_key` query parameter any more, because there is no
 identity at all.
 
 Search body fields: `term`, `q`, `school`, `subject`, `requirement`, `free_only`,
-`project_based`, `technical`, `include_tba`, `buffer_min`,
+`project_based`, `technical`, `hide_undergrad`, `include_tba`, `buffer_min`,
 `limit`, `offset`.
 
 ### Locked schedule vs. plan
@@ -664,8 +711,8 @@ and are excluded from combination search so they don't flood the results.
   always-running, so they can over-report a conflict but never hide one.
 - **MIT/NONH courses have no meeting times** in my.harvard; about 60% get them
   from the MIT Registrar (see section 6). The rest publish TBA or alternative
-  lecture times and stay untimed. Their graduate standing cannot be inferred
-  from the course number, so rule 5 is always "verify".
+  lecture times and stay untimed. Rule 5 still says "verify" for each one,
+  even where MIT lists the subject as graduate.
 - **Enrollment is deliberately out of scope.** This tool tells you what fits;
   you enroll in my.harvard yourself.
 
@@ -680,7 +727,7 @@ ingest/crawl.py         paginated catalog crawler
 ingest/crosslist.py     cross-listing detection
 ingest/dates.py         meeting date-range backfill (partial terms)
 ingest/hbs_notes.py     HBS MBA cross-registrant auditor policy
-ingest/mit_times.py     MIT meeting times from the MIT Registrar's listing
+ingest/mit_times.py     MIT meeting times and levels from the MIT Registrar's listing
 ingest/approved.py      parses the two .xlsx lists -> approved_lists.yaml
 ingest/db.py            SQLite schema, upsert, change log, read-only open
 ingest/seal.py          makes a deploy-ready read-only DB artifact

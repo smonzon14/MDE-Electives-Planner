@@ -113,6 +113,13 @@ MIGRATIONS = {
         # note was missing/unparseable).
         ("auditors", "TEXT"),
         ("auditor_note", "TEXT"),  # the note verbatim, shown in the UI
+        # The MIT Registrar's level for an MIT listing (NONH/MIT rows only),
+        # written by ingest/mit_times.py: 'G' (Graduate) | 'U' (Undergrad) |
+        # NULL (not found in MIT's listing, or not checked yet). Shown on the
+        # level badge, and the "Hide undergrad" filter hides 'U'. The crawl's
+        # upsert never touches it, so a listing keeps its level between MIT
+        # passes.
+        ("mit_level", "TEXT"),
     ],
 }
 

@@ -12,6 +12,13 @@ every subject MIT offers that term as a PROVISIONAL row (key `mit:...`, linking
 to MIT's listing; see publish_provisional). Once my.harvard lists any MIT
 course for the term, the provisional rows are dropped and Harvard's are timed.
 
+**Levels.** The listing marks every subject with exactly one level icon,
+Graduate or Undergrad. This pass stores it in `courses.mit_level` ('G' / 'U';
+NULL when MIT's listing doesn't have the subject), which the course card's level
+badge shows and the search's "Hide undergrad" filter reads. A class MIT teaches
+at both levels is two subjects, an undergraduate one that "meets with" a
+graduate one, so the filter keeps its graduate number.
+
 Why the Registrar and not Hydrant: this used to read Hydrant's `latest.json`
 (the student-run planner's one-file export). That had two structural problems.
 It only ever carried MIT's CURRENT term, so the upcoming term -- the one
@@ -187,15 +194,70 @@ def split_subjects(page: str) -> dict[str, str]:
     """{subject number: its HTML block} for one department page.
 
     Each subject opens with `<a name="6.1010">` and closes with `<!--end-->`.
-    Anchors that are not subject numbers (section headers like "PIP") are
-    dropped.
+    Some entries stack several anchors on one block -- "15.S20-15.S26" opens
+    `<a name="15.S20"></a><a name="15.S21"></a>...` -- and each of those
+    numbers gets the shared block, cut down to its own schedule lines (see
+    _own_schedule). Splitting on the anchor alone used to give all but the last
+    an empty block, so they read as unlisted and of no level, and give the last
+    every number's times. Anchors that are not subject numbers (section headers
+    like "PIP") are dropped.
+
+    A stack can also repeat once per number, each copy headed by one of them
+    ("15.S10 ...", "15.S11 ...", "15.S12 ...", all three anchored 15.S10-12).
+    A number then takes the copy headed by it, not merely the first.
     """
     out: dict[str, str] = {}
+    headed: set[str] = set()            # numbers holding the entry headed by them
+    stacked: list[str] = []
     for chunk in re.split(r'<a name="', page)[1:]:
         number = chunk[:chunk.find('"')]
-        if SUBJECT_NUMBER_RE.fullmatch(number):
-            out.setdefault(number, chunk[:chunk.find("<!--end-->")])
+        if not SUBJECT_NUMBER_RE.fullmatch(number):
+            stacked = []
+            continue
+        if re.fullmatch(r'[^"]*">\s*</a>\s*', chunk):
+            stacked.append(number)      # its block follows the next anchor
+            continue
+        block = chunk[:chunk.find("<!--end-->")]
+        numbers = (*stacked, number)
+        heading = re.search(r"<h3>\s*([0-9A-Z]+\.[0-9A-Z]+)", block)
+        for n in numbers:
+            own = _own_schedule(block, n, numbers) if stacked else block
+            if heading and heading.group(1) == n and n not in headed:
+                out[n] = own
+                headed.add(n)
+            else:
+                out.setdefault(n, own)
+        stacked = []
     return out
+
+
+SCHEDULE_OWNER_RE = re.compile(r"<b>([0-9A-Z]+\.[0-9A-Z]+):</b>")
+
+
+def _own_schedule(block: str, number: str, numbers: tuple[str, ...]) -> str:
+    """A stacked entry's block with the other numbers' schedule lines removed.
+
+    A stacked entry gives each number its own line -- `<b>15.S23:</b>
+    <b>Lecture:</b> <i>M EVE (4-7 PM)</i>` -- and the time parser reads every
+    line in a block, so without this all seven numbers would take 15.S23's
+    time. The header (title, level) and description are shared and kept. Text
+    before a removed line (a term label like "<i>Spring:</i>") is carried onto
+    the next kept line rather than left as a line of its own, which would read
+    as a schedule.
+    """
+    parts = block.split("<!--s-->")
+    kept: list[str] = []
+    carry = ""
+    for seg in parts[:-1]:
+        cut = seg.rfind("<br>")
+        line = seg[cut:] if cut >= 0 else seg
+        owner = SCHEDULE_OWNER_RE.search(line)
+        if owner and owner.group(1) in numbers and owner.group(1) != number:
+            carry += seg[:cut] if cut >= 0 else ""
+            continue
+        kept.append(carry + seg)
+        carry = ""
+    return "".join(s + "<!--s-->" for s in kept) + carry + parts[-1]
 
 
 def joint_numbers(block: str) -> list[str]:
@@ -206,6 +268,25 @@ def joint_numbers(block: str) -> list[str]:
     """
     same = re.search(r"\(Same subject as (.*?)\)", block, re.S)
     return re.findall(r'#([^"]+)"', same.group(1)) if same else []
+
+
+GRADUATE, UNDERGRAD = "G", "U"
+
+
+def subject_level(block: str) -> str | None:
+    """'G' if MIT's listing marks the subject Graduate, 'U' if Undergrad, else None.
+
+    Each subject carries one level icon, `<img alt="Graduate" ...>` or
+    `<img alt="Undergrad" ...>` (in IAP/Spring 2027 no subject had both or
+    neither, and the numbers of a joint subject always agreed). A subject marked
+    with both would be open at the graduate level, so it counts as graduate.
+    """
+    alts = set(re.findall(r'<img[^>]*\balt="(Graduate|Undergrad)"', block))
+    if "Graduate" in alts:
+        return GRADUATE
+    if "Undergrad" in alts:
+        return UNDERGRAD
+    return None
 
 
 def _mit_order(number: str) -> tuple:
@@ -220,7 +301,9 @@ def subject_details(block: str, season: str) -> tuple[str, str, list[str]]:
     Instructors may be per term ("Fall: <I>A. Wang</I><br>Spring: <I>...</I>");
     when they are, only `season`'s are kept.
     """
-    h3 = re.search(r"<h3>\s*\S+\s+(.*?)\s*<br>", block, re.S)
+    # A stacked entry's heading is "10.80 (10.82, 10.84, 10.86) Title"; the
+    # parenthesized numbers are not part of the title.
+    h3 = re.search(r"<h3>\s*\S+\s+(?:\([0-9A-Z., ]+\)\s+)?(.*?)\s*<br>", block, re.S)
     title = htmllib.unescape(re.sub(r"\s+", " ", h3.group(1))).strip() if h3 else ""
     tail = block.split('<img alt="______" src="/icns/hr.gif">')[-1]
     staff = re.search(r"<br>\s*(?:(?:Fall|IAP|Spring|Summer):\s*)?<I>", tail)
@@ -414,7 +497,7 @@ def _write_meetings(conn, key: str, pattern, room: str) -> int:
 
 def time_harvard_listings(conn, term: str, rows, lookup: dict[str, str], year: int,
                           term_start: str | None, term_end: str | None) -> dict:
-    """Give my.harvard's own MIT listings their Registrar times."""
+    """Give my.harvard's own MIT listings their Registrar times and levels."""
     # Clear this pass's own earlier output for the term first, so a subject MIT
     # has since cancelled, or given a second alternative time, loses its stale
     # meeting instead of keeping it until the next full crawl happens to
@@ -425,11 +508,17 @@ def time_harvard_listings(conn, term: str, rows, lookup: dict[str, str], year: i
         (term,),
     )
     matched = timed = ambiguous = unmatched = roomed = meetings_written = 0
+    levels = {GRADUATE: 0, UNDERGRAD: 0, None: 0}
     for r in rows:
         # my.harvard renders the MIT number as the code with an "MIT" prefix:
         # "MIT1.000" is the Registrar's "1.000".
         number = r["code"][3:] if r["code"].startswith("MIT") else r["code"]
         block = lookup.get(number)
+        # Written for every listing, NULL included: a subject MIT has since
+        # dropped from its listing must not keep a stale level.
+        level = subject_level(block) if block is not None else None
+        conn.execute("UPDATE courses SET mit_level = ? WHERE key = ?", (level, r["key"]))
+        levels[level] += 1
         if block is None:
             unmatched += 1
             continue
@@ -444,9 +533,13 @@ def time_harvard_listings(conn, term: str, rows, lookup: dict[str, str], year: i
     print(f"done: {len(rows)} MIT listing(s)  matched={matched}  timed={timed}  "
           f"({meetings_written} meetings, {roomed} with a room)  "
           f"no-single-pattern={ambiguous}  unmatched={unmatched}")
+    print(f"      levels: graduate={levels[GRADUATE]}  undergrad={levels[UNDERGRAD]}  "
+          f"unknown={levels[None]}")
     return {"listings": len(rows), "matched": matched, "timed": timed,
             "ambiguous": ambiguous, "unmatched": unmatched,
-            "meetings": meetings_written, "roomed": roomed}
+            "meetings": meetings_written, "roomed": roomed,
+            "graduate": levels[GRADUATE], "undergrad": levels[UNDERGRAD],
+            "level_unknown": levels[None]}
 
 
 def publish_provisional(conn, term: str, subjects: dict[str, tuple[str, str]], base: str,
@@ -492,15 +585,18 @@ def publish_provisional(conn, term: str, subjects: dict[str, tuple[str, str]], b
         conn.execute(
             """INSERT INTO courses (key, course_id, crse_offer_nbr, code, subject, catalog,
                                     section, term, title, school, department, description,
-                                    session, detail_url, instructors, first_seen, last_seen)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                    session, detail_url, instructors, first_seen, last_seen,
+                                    mit_level)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(key) DO UPDATE SET
                    code=excluded.code, catalog=excluded.catalog, title=excluded.title,
                    description=excluded.description, detail_url=excluded.detail_url,
-                   instructors=excluded.instructors, last_seen=excluded.last_seen""",
+                   instructors=excluded.instructors, last_seen=excluded.last_seen,
+                   mit_level=excluded.mit_level""",
             (key, key.split("|", 1)[0], "1", f"MIT{primary}", "MIT", primary.split(".")[0],
              "1", term, title, "NONH", MIT_DEPARTMENT, description, "Full Term",
-             f"{base}{primary_page}#{primary}", json.dumps(instructors), ts, ts),
+             f"{base}{primary_page}#{primary}", json.dumps(instructors), ts, ts,
+             subject_level(block)),
         )
         found = lecture_pattern(lecture_sections(block, year, term_start, term_end))
         if found is None:
@@ -582,8 +678,9 @@ def backfill(term: str = DEFAULT_TERM, delay: float = REQUEST_DELAY_SEC) -> dict
             for alias in joint_numbers(block):
                 lookup.setdefault(alias, block)
         stats = time_harvard_listings(conn, term, rows, lookup, year, term_start, term_end)
-        detail = (f"{stats['timed']} timed, {stats['roomed']} with a room; from the MIT "
-                  f"Registrar's {term} subject listing")
+        detail = (f"{stats['timed']} timed, {stats['roomed']} with a room; levels for "
+                  f"{stats['graduate']} graduate and {stats['undergrad']} undergraduate "
+                  f"subjects; from the MIT Registrar's {term} subject listing")
         if dropped:
             detail += f"; replaced {dropped} provisional listing(s)"
         courses = stats["timed"]

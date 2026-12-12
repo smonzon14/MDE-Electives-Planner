@@ -183,6 +183,11 @@ class SearchIn(PersonalIn):
     # a course can be on a list yet still fail its school's level gate.
     project_based: bool = False
     technical: bool = False
+    # Leave out undergraduate courses: Harvard's below the 100 level, and MIT
+    # subjects MIT lists as undergraduate (Policy.is_undergrad). Courses for
+    # undergraduates and graduates stay. Off by default: an undergraduate
+    # course is still one a student can take.
+    hide_undergrad: bool = False
     buffer_min: int = Field(0, ge=0, le=120)
     include_tba: bool = True
     limit: int = Field(200, ge=1, le=500)
@@ -490,6 +495,8 @@ def search(inp: SearchIn):
     # results invites the conclusion that nothing is offered.
     hidden_tba = 0
     for c in courses:
+        if inp.hide_undergrad and POLICY.is_undergrad(c):
+            continue
         el = POLICY.evaluate(c, profile, xl.get(c["key"]))
         if inp.project_based and not el.is_project_based:
             continue
@@ -894,6 +901,7 @@ class SlotIn(BaseModel):
     requirement: str = ""      # "" | minimums | gsd | seas
     project_based: bool = False
     technical: bool = False
+    hide_undergrad: bool = False    # see SearchIn
     label: str = ""
 
 
@@ -937,6 +945,8 @@ def _slot_pool(conn, term: str, slot: SlotIn, profile: StudentProfile,
     for c in courses:
         if not c["meetings"]:
             continue  # TBA fits everything and would flood the results
+        if slot.hide_undergrad and POLICY.is_undergrad(c):
+            continue
         el = POLICY.evaluate(c, profile, xl.get(c["key"]))
         if slot.project_based and not el.is_project_based:
             continue

@@ -159,7 +159,8 @@ jobs:
             # listing (student.mit.edu/catalog, ~94 pages, ~1.5 min) times
             # ~1,200 of them. Until my.harvard posts a term's MIT listings at
             # all, it lists MIT's own schedule as provisional rows instead,
-            # replaced by Harvard's the first run after they appear.
+            # replaced by Harvard's the first run after they appear. It also
+            # records each listing's MIT level, for the "Hide undergrad" filter.
             python -m ingest.mit_times --term "$term" \
               || echo "::warning::mit_times failed for $term -- shipping without MIT times/rooms."
 

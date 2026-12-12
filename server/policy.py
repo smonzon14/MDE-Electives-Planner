@@ -264,7 +264,15 @@ class Policy:
         if band == "graduate_school":
             return level, "Graduate school course", True
         if band == "outside_harvard":
-            # Unknowable from the number; rule 5 still requires graduate level.
+            # Unknowable from the number. MIT's own listing says, where
+            # ingest/mit_times.py found the subject (`mit_level`), and the label
+            # shows it -- but is_graduate stays False: rule 5's "verify" is a
+            # policy call this does not make.
+            mit_level = course.get("mit_level")
+            if mit_level == "G":
+                return level, "MIT graduate subject", False
+            if mit_level == "U":
+                return level, "MIT undergraduate subject", False
             return level, "Non-Harvard cross-registration", False
         if band == "unknown":
             return level, "Unknown level", False
@@ -272,11 +280,26 @@ class Policy:
         spec = self.levels.get(band, {})
         return level, spec.get("label", band), bool(spec.get("graduate", False))
 
+    def is_undergrad(self, course: dict) -> bool:
+        """Is this an undergraduate course, for the "Hide undergrad" filter?
+
+        Harvard: the FAS band below the 100 level. MIT: a subject MIT's listing
+        marks Undergrad. Courses "For Undergraduates and Graduates" are open to
+        both, so they are not undergraduate; neither is a course whose level is
+        unknown -- the filter hides only what is known to be undergraduate.
+        """
+        band = self.level_band(course)
+        if band == "outside_harvard":
+            return course.get("mit_level") == "U"
+        return band == "below_100"
+
     # Long labels wrap to two lines inside a pill, which is most of why the
     # course card looked disorganised. The full text stays in the tooltip.
     LEVEL_SHORT_FIXED = {
         "Graduate school course": "Graduate",
         "Non-Harvard cross-registration": "Cross-reg",
+        "MIT graduate subject": "Graduate",
+        "MIT undergraduate subject": "Undergrad",
         "Unknown level": "Level unknown",
     }
 
