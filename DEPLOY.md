@@ -215,10 +215,19 @@ rejects the whole deploy on any surprise, so two things are deliberate:
 
 - `functions."api/index.py".includeFiles` **must be a single glob string.** An
   array is only valid in the legacy `builds` config; passing one here fails with
-  `Invalid request: functions.api/index.py.includeFiles should be string`. It is
-  `"**"` so it doesn't depend on brace-expansion support either — the bundle is
-  narrowed by `.vercelignore` instead, which is what drops `.venv/`, the two
-  spreadsheets, the extension and the logs. Result: 26 files, ~7 MB.
+  `Invalid request: functions.api/index.py.includeFiles should be string`.
+- **Keep `includeFiles` narrow: it is `"data/**"`, never `"**"`.** The Python
+  builder already bundles every project file except its own excludes
+  (`.vercel/`, `.venv/`, `public/`, `node_modules/` and so on), minus whatever
+  `.vercelignore` dropped from the upload. `includeFiles` is added *on top of*
+  that set and skips those excludes, so `"**"` also swept in
+  `.vercel/python/.venv` (a second copy of every dependency) and
+  `.vercel/python/cache/uv` (uv's download cache, which Vercel restores and
+  grows from build to build). On 2026-12-20 that pushed an unchanged commit to
+  251.9 MB, past the 225 MB function limit, after eight days of identical
+  rebuilds that deployed. `"data/**"` only guarantees the catalog that
+  `scripts/vercel-build.sh` downloads; `server/`, `ingest/`, `extension/`,
+  `config.py` and the two YAML files come in by default.
 - **No `"//"` pseudo-comment keys.** JSON has no comments, and these objects
   reject unknown properties. Rationale goes here instead.
 - **`headers[].source` is path-to-regexp, not a raw regex.** `"/(.*)"` is fine,
